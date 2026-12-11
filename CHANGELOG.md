@@ -1,5 +1,25 @@
 # 变更记录
 
+## 版本策略（自 4.0.0 起）
+
+- 采用语义化版本（SemVer）：**MAJOR** = 输出契约破坏性变更；**MINOR** = 新增功能或 JSON 字段；**PATCH** = 修复、文档、测试
+- 工具版本单一真源：`bilicmtcrawl.py` 的 `__version__`；`--version`、JSON `generator.version`、git tag 三处保持一致
+- `schema` 独立于工具版本，表示 JSON 输出结构版本，字段增删时递增
+- 3.3.x 为历史编号（3.3.16 缺号，不再追溯）；发布点以 git tag 为准，不再写入 commit message
+
+## [4.0.0] - 2026-12-11
+
+### Added
+- 版本单一真源 `__version__` 与 `--version`（输出 `bilicmtcrawl.py 4.0.0 (schema 1)`）
+- JSON 顶层新增 `generator`（name/version）与 `schema`，模式 1/2 与模式 3 一致
+- `--sort-by time|hot|reply`，抓取排序与输出排序解耦（详见 3.3.20）
+
+### Changed
+- 版本体系重置为 4.0.0：3.3.19 的 `信息.md` → `view.md` 属 MAJOR 级输出契约变更
+
+### Fixed
+- 输出顺序未跟随所选排序、楼中楼单层截断未写入 `view.md`、同次运行备注重复标题（详见 3.3.19）
+
 v3.3.20 变更记录：
   - 新增：--sort-by time|hot|reply，抓取排序与输出排序解耦（模式 1/2）
       · 用法：按时间排序抓取（覆盖最好），再按热度/回复数输出

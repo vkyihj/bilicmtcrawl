@@ -19,6 +19,27 @@
 - **总耗时只统计真实爬取/处理时间**，等待你输入的秒数自动扣除
 - 每次输出 JSON + TXT；三种速度预设；Cookie 自动检测；可选 tqdm 进度条
 
+## 版本与兼容性
+
+当前版本 **`4.0.0`**，输出 schema **`1`**：
+
+```bash
+python bilicmtcrawl.py --version
+# bilicmtcrawl.py 4.0.0 (schema 1)
+```
+
+版本规则遵循语义化版本（SemVer）：
+
+| 位 | 何时递增 | 例子 |
+|---|---|---|
+| MAJOR | 输出契约破坏性变更（输出文件名改名、JSON 字段删除/改名） | `信息.md` → `view.md` |
+| MINOR | 新增功能或新增 JSON 字段（向后兼容） | `--sort-by`、`sort` 元信息 |
+| PATCH | 缺陷修复、文档、测试 | 输出排序修正 |
+
+- 工具版本单一真源是 `bilicmtcrawl.py` 的 `__version__`；`--version`、JSON 的 `generator.version` 与 git tag 三处必须一致
+- JSON 顶层 `schema` 表示输出结构版本，字段增删时递增，与工具版本解耦
+- 发布点用 git tag `vX.Y.Z` 标注，版本号不再写进 commit message
+
 ## 安装
 
 - Python 3.10+
@@ -39,6 +60,7 @@ python bilicmtcrawl.py
 python bilicmtcrawl.py --out /sdcard/bili_data    # 指定任意目录
 BILI_OUT=./data python bilicmtcrawl.py            # 或用环境变量
 python bilicmtcrawl.py --help                     # 查看参数说明
+python bilicmtcrawl.py --version                  # 查看版本与输出 schema
 python bilicmtcrawl.py --sort-by hot              # 按时间抓取，按热度输出（模式 1/2）
 ```
 

@@ -562,6 +562,15 @@ class TestCliArgs(unittest.TestCase):
         self.assertEqual(m.parse_args(['--sort-by', 'hot']).sort_by, 'hot')
         self.assertEqual(m.parse_args(['--sort-by', 'reply']).sort_by, 'reply')
 
+    def test_version_flag(self):
+        buf = io.StringIO()
+        with redirect_stdout(buf), self.assertRaises(SystemExit) as cm:
+            m.parse_args(['--version'])
+        self.assertEqual(cm.exception.code, 0)
+        out = buf.getvalue()
+        self.assertIn(m.__version__, out)
+        self.assertIn(f'schema {m.SCHEMA_VERSION}', out)
+
 
 class TestCookieFile(unittest.TestCase):
     """Cookie 文件读取与清洗。"""

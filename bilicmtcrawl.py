@@ -26,6 +26,10 @@ from functools import reduce
 from datetime import datetime
 from collections import Counter
 
+# ── 版本：单一真源（--version、JSON generator、git tag 均以此为准）──
+__version__ = '4.0.0'
+SCHEMA_VERSION = 1     # JSON 输出结构版本，字段增删时递增
+
 # --- tqdm 可选依赖（未安装时自动降级为无进度条）---
 try:
     from tqdm import tqdm
@@ -1408,6 +1412,8 @@ def output_mode1_mode2(all_comments: list, video_info: dict, bvid: str,
     top_count = sum(1 for c in all_comments if c.get('is_top'))
     result = {
         'video': video_info,
+        'generator': {'name': 'bilicmtcrawl', 'version': __version__},
+        'schema': SCHEMA_VERSION,
         'sort': {'crawl': tag, 'output': out_tag},
         'stats': {
             'total': len(all_comments),
@@ -1482,6 +1488,8 @@ def output_mode3(root_comment: dict, replies: list, tree_root: dict,
     with open(json_path, 'w', encoding='utf-8') as f:
         json.dump({
             'video': video_info,
+            'generator': {'name': 'bilicmtcrawl', 'version': __version__},
+            'schema': SCHEMA_VERSION,
             'root_comment': root_comment,
             'stats': {'total_replies': len(replies),
                       'pic_comments': pic_comments,
@@ -1838,6 +1846,9 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument('--sort-by', choices=['time', 'hot', 'reply'], default=None,
                         help='输出排序（模式 1/2）：time/hot/reply；'
                              '默认跟随抓取排序。可用于时间排序抓取后按热度/回复数输出')
+    parser.add_argument('--version', action='version',
+                        version=f'%(prog)s {__version__} (schema {SCHEMA_VERSION})',
+                        help='显示版本与输出 schema 后退出')
     return parser.parse_args(argv)
 
 
