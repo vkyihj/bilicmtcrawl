@@ -1,5 +1,18 @@
 # 变更记录
 
+v3.3.19 变更记录：
+  - 变更：输出目录中的 `信息.md` 更名为 `view.md`
+      · 新增常量 VIEW_MD_NAME，save_view_info_md / append_info_md_note 统一引用
+      · 旧 out/ 目录中的 信息.md 不做迁移，可手动重命名；新运行直接生成 view.md
+  - 修复：模式 1/2 输出恒按时间倒序，与所选排序不符（TXT 头部却标注「排序: 热度…」）
+      · 新增 _output_sort_key：时间→ctime、热度→like、回复数→rcount，同值按 ctime 倒序
+      · JSON 与 TXT 顺序一致，排序结果稳定可复现
+  - 修复：单层楼中楼超过 2000 条时只在控制台告警，不写入 view.md
+      · fetch_replies_for_root 增加 truncated 返回值，fetch_replies_with_retry /
+        fetch_all_replies 逐层传递；模式 1 与模式 3 均在 view.md 记录被截断的 rpid
+  - 改进：同一次运行的多条备注合并到同一个「本次抓取备注」小节，不再重复标题
+  - 测试：新增输出排序（热度/回复数）、楼中楼截断、备注合并用例，共 56 条
+
 v3.3.18 变更记录：
   - 测试：tests/ 随仓库发布，用例扩展至 52 条
       · 新增 Wbi 签名、parse_comment、回复树、文本渲染、增量检查点、

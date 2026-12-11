@@ -163,6 +163,7 @@ DISPLAY_OPTIONS = {
 
 # 输出根目录：脚本所在目录下的 out/，爬取结果按视频标题归档其中
 OUT_DIR_NAME = 'out'
+VIEW_MD_NAME = 'view.md'
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_OUT_DIR = os.path.join(SCRIPT_DIR, OUT_DIR_NAME)
 
@@ -700,7 +701,7 @@ def _md_escape_cell(v) -> str:
 
 def save_view_info_md(output_dir: str, view: dict, video_info: dict):
     """
-    将 view 接口返回的完整信息写入 <输出文件夹>/信息.md。
+    将 view 接口返回的完整信息写入 <输出文件夹>/view.md。
     内容包含：
       1. Markdown 可读概览表格（标题/UP主/分区/播放量/点赞等常用字段）
       2. view 接口的完整原始 JSON（code、message、data 全部字段，一条不丢）
@@ -764,7 +765,7 @@ def save_view_info_md(output_dir: str, view: dict, video_info: dict):
     lines.append('```')
     lines.append('')
 
-    md_path = os.path.join(output_dir, '信息.md')
+    md_path = os.path.join(output_dir, VIEW_MD_NAME)
     with open(md_path, 'w', encoding='utf-8') as f:
         f.write('\n'.join(lines))
     cprint(Ansi.green, f"  📄 视频信息已保存: {md_path}")
@@ -772,18 +773,26 @@ def save_view_info_md(output_dir: str, view: dict, video_info: dict):
 
 def append_info_md_note(output_dir: str, note: str):
     """
-    在 <输出文件夹>/信息.md 末尾追加「本次抓取备注」。
-    信息.md 每次运行都会由 save_view_info_md 重新生成，
-    因此每次运行最多追加一次，不会跨运行累积。
+    在 <输出文件夹>/view.md 末尾追加「本次抓取备注」。
+    view.md 每次运行都会由 save_view_info_md 重新生成，
+    因此备注只在本次运行内累积，不会跨运行叠加。
     """
-    md_path = os.path.join(output_dir, '信息.md')
+    md_path = os.path.join(output_dir, VIEW_MD_NAME)
     if not os.path.exists(md_path):
         return
     try:
+        with open(md_path, encoding='utf-8') as f:
+            existing = f.read()
+        note = note.strip()
+        if '## 本次抓取备注' in existing:
+            # 同一次运行的多条备注并入同一小节，避免重复标题
+            block = ('' if existing.endswith('\n') else '\n') + '- ' + note + '\n'
+        else:
+            block = '\n## 本次抓取备注\n\n- ' + note + '\n'
         with open(md_path, 'a', encoding='utf-8') as f:
-            f.write('\n## 本次抓取备注\n\n' + note.strip() + '\n')
+            f.write(block)
     except Exception as e:
-        cprint(Ansi.yellow, f"  ⚠ 信息.md 备注写入失败: {e}")
+        cprint(Ansi.yellow, f"  ⚠ view.md 备注写入失败: {e}")
 
 
 # ============================================================
@@ -982,15 +991,17 @@ def fetch_root_comments(session: requests.Session, aid: int,
 # ============================================================
 
 def fetch_replies_for_root(session: requests.Session, aid: int,
-                           root_rpid: int) -> tuple[list, bool]:
+                           root_rpid: int) -> tuple[list, bool, bool]:
     """
     拉取指定根评论下所有楼中楼。
-    返回 (replies, partial)，partial=True 表示因请求失败中途退出，数据不完整。
+    返回 (replies, partial, truncated)：partial=True 表示因请求失败中途退出，
+    数据不完整；truncated=True 表示撞到单层 MAX_SUB_PAGES 页上限被截断。
     """
     replies = []
     seen = set()          # 按 rpid 去重
     page = 1
     partial = False
+    truncated = False
     while page <= MAX_SUB_PAGES:
         params = {'type': 1, 'oid': aid, 'root': root_rpid, 'pn': page, 'ps': 20}
         data = request_wbi(session, 'https://api.bilibili.com/x/v2/reply/reply',
@@ -1014,17 +1025,18 @@ def fetch_replies_for_root(session: requests.Session, aid: int,
         time.sleep(random.uniform(SUB_DELAY_MIN, SUB_DELAY_MAX))
 
     if page > MAX_SUB_PAGES:
+        truncated = True
         cprint(Ansi.yellow,
                f"  ⚠ root={root_rpid} 楼中楼已达上限 {MAX_SUB_PAGES} 页/"
                f"{MAX_SUB_PAGES * 20} 条，若实际更多则超出部分已被截断")
 
-    return replies, partial
+    return replies, partial, truncated
 
 
 def fetch_replies_with_retry(session: requests.Session, aid: int,
-                             root_rpid: int) -> list:
-    """拉取楼中楼；数据不完整时询问是否重试，返回最终结果。"""
-    replies, partial = fetch_replies_for_root(session, aid, root_rpid)
+                             root_rpid: int) -> tuple[list, bool, bool]:
+    """拉取楼中楼；数据不完整时询问是否重试，返回 (replies, partial, truncated)。"""
+    replies, partial, truncated = fetch_replies_for_root(session, aid, root_rpid)
     while partial:
         cprint(Ansi.yellow,
                f"\n  ⚠ root={root_rpid} 的楼中楼数据可能不完整（已获取 {len(replies)} 条）")
@@ -1037,9 +1049,9 @@ def fetch_replies_with_retry(session: requests.Session, aid: int,
         if retry != 'y':
             break
         print(f"  🔄 重试 root={root_rpid}...", end=' ')
-        replies, partial = fetch_replies_for_root(session, aid, root_rpid)
+        replies, partial, truncated = fetch_replies_for_root(session, aid, root_rpid)
         print(f"{len(replies)}条 {'⚠再次失败' if partial else '✅'}")
-    return replies
+    return replies, partial, truncated
 
 
 def _fmt_eta(seconds: float) -> str:
@@ -1104,7 +1116,7 @@ def fetch_all_replies(session: requests.Session, aid: int,
     """
     对所有 rcount>0 的一级评论拉取楼中楼，支持断点续传。
     用已完成的 rpid 集合（done_rpids）标记进度，失败楼层写入 failed_rpids 返回。
-    返回 (all_data, failed_rpids)。
+    返回 (all_data, failed_rpids, truncated_rpids)。
     """
     all_data = list(root_comments)
 
@@ -1133,12 +1145,13 @@ def fetch_all_replies(session: requests.Session, aid: int,
 
     if not candidates:
         cprint(Ansi.green, "  ✅ 所有楼中楼已完成或无需拉取")
-        return all_data, []
+        return all_data, [], []
 
     total = len(candidates)
     cprint(Ansi.blue, f"  🔍 {total} 条一级评论有待拉楼中楼")
 
     failed_rpids = []
+    truncated_rpids = []
 
     # ETA 移到行首：tqdm 会按终端宽度(ncols)从行尾截断整行，
     # 原先 elapsed/remaining 字段位于行尾，终端宽度 <45 列时预计时间被整段裁掉；
@@ -1152,10 +1165,12 @@ def fetch_all_replies(session: requests.Session, aid: int,
         rpid = comment['rpid']
         uname = comment['uname']
 
-        sub_replies, sub_partial = fetch_replies_for_root(session, aid, rpid)
+        sub_replies, sub_partial, sub_truncated = fetch_replies_for_root(session, aid, rpid)
 
         if sub_partial:
             failed_rpids.append(rpid)
+        if sub_truncated:
+            truncated_rpids.append(rpid)
 
         for sr in sub_replies:
             all_data.append(sr)
@@ -1175,7 +1190,7 @@ def fetch_all_replies(session: requests.Session, aid: int,
         _append_reply_journal(checkpoint_file, rpid, sub_replies)
 
     pbar.close()
-    return all_data, failed_rpids
+    return all_data, failed_rpids, truncated_rpids
 
 
 # ============================================================
@@ -1350,14 +1365,27 @@ def _now_ts_tag() -> str:
     return datetime.now().strftime('%Y%m%d_%H%M%S_%f')[:-3]
 
 
+def _output_sort_key(c: dict, sort_tag: str) -> tuple:
+    """
+    输出排序键：time → ctime 倒序；hot → like 倒序；reply → rcount 倒序。
+    同值时统一按 ctime 倒序，保证结果稳定可复现。
+    """
+    ctime = int(c.get('ctime', 0) or 0)
+    if sort_tag == 'hot':
+        return (-int(c.get('like', 0) or 0), -ctime)
+    if sort_tag == 'reply':
+        return (-int(c.get('rcount', 0) or 0), -ctime)
+    return (-ctime,)
+
+
 def output_mode1_mode2(all_comments: list, video_info: dict, bvid: str,
                        sort_label: str, output_dir: str, sort_tag: str = 'time'):
     """
-    输出模式1/模式2的爬取结果：按时间倒序排序后写入 JSON 与 TXT 文件，并打印汇总。
-    JSON 含视频信息、统计（总数/一级/楼中楼/去重用户数）与全部评论。
+    输出模式1/模式2的爬取结果：按所选排序（sort_tag）排序后写入 JSON 与 TXT，
+    并打印汇总。JSON 含视频信息、统计（总数/一级/楼中楼/去重用户数）与全部评论。
     文件写入 output_dir（按视频标题命名的文件夹）。
     """
-    all_comments.sort(key=lambda x: x['ctime'], reverse=True)
+    all_comments.sort(key=lambda c: _output_sort_key(c, sort_tag))
     root_count = sum(1 for c in all_comments if c['root'] == 0)
     sub_count = sum(1 for c in all_comments if c['root'] != 0)
 
@@ -1922,7 +1950,8 @@ def main():
         has_replies = any(c['rcount'] > 0 for c in root_comments)
         if has_replies:
             cprint(Ansi.blue, "\n📥 阶段B：拉取楼中楼...")
-            all_comments, failed_rpids = fetch_all_replies(session, aid, root_comments, ckpt_reply)
+            all_comments, failed_rpids, truncated_rpids = fetch_all_replies(
+                session, aid, root_comments, ckpt_reply)
             # 检查点在输出成功后清理，避免重试/写文件被中断时丢失楼中楼成果
 
             # ── 处理拉取失败的楼层 ──
@@ -1943,7 +1972,9 @@ def main():
                 new_failed = []
                 for rp in failed_rpids:
                     print(f"  🔄 重试 rpid={rp}...", end=' ')
-                    sub_replies, sub_partial = fetch_replies_for_root(session, aid, rp)
+                    sub_replies, sub_partial, sub_truncated = fetch_replies_for_root(session, aid, rp)
+                    if sub_truncated and rp not in truncated_rpids:
+                        truncated_rpids.append(rp)
                     # 先移除该楼层已有的楼中楼数据
                     all_comments = [c for c in all_comments if c['root'] != rp]
                     for sr in sub_replies:
@@ -1957,6 +1988,14 @@ def main():
         else:
             cprint(Ansi.dim, "\nℹ️  所有一级评论均无楼中楼")
             all_comments = list(root_comments)
+            truncated_rpids = []
+
+        if truncated_rpids:
+            append_info_md_note(
+                output_dir,
+                "⚠ 楼中楼被单层上限截断（每层最多 "
+                f"{MAX_SUB_PAGES * 20} 条），以下 rpid 的楼中楼未抓全："
+                + ", ".join(str(x) for x in truncated_rpids))
 
         output_mode1_mode2(all_comments, video_info, bvid, sort_label, output_dir, sort_tag)
         remove_checkpoint(ckpt_reply)
@@ -2005,7 +2044,8 @@ def main():
         root_comment = get_root_comment_info(session, aid, root_rpid)
 
         cprint(Ansi.blue, "\n📥 拉取楼中楼...")
-        replies = fetch_replies_with_retry(session, aid, root_rpid)
+        replies, _, replies_truncated = fetch_replies_with_retry(
+            session, aid, root_rpid)
 
         cprint(Ansi.green, f"✅ 楼中楼: {len(replies)} 条")
 
@@ -2014,6 +2054,11 @@ def main():
 
         output_mode3(root_comment, replies, tree_root, video_info, bvid,
                      root_rpid, display_mode, output_dir)
+        if replies_truncated:
+            append_info_md_note(
+                output_dir,
+                f"⚠ 楼中楼被单层上限截断（每层最多 {MAX_SUB_PAGES * 20} 条），"
+                f"rpid={root_rpid} 的楼中楼未抓全。")
 
         # 模式3：询问是否继续爬取其他楼层
         print()
@@ -2025,10 +2070,16 @@ def main():
                 if show_summary_and_confirm(3, bvid, root_rpid=new_rpid,
                                             display_mode=new_display):
                     rc = get_root_comment_info(session, aid, new_rpid)
-                    rp = fetch_replies_with_retry(session, aid, new_rpid)
+                    rp, _, rp_truncated = fetch_replies_with_retry(
+                        session, aid, new_rpid)
 
                     tr = build_reply_tree(rc, rp)
                     output_mode3(rc, rp, tr, video_info, bvid, new_rpid, new_display, output_dir)
+                    if rp_truncated:
+                        append_info_md_note(
+                            output_dir,
+                            f"⚠ 楼中楼被单层上限截断（每层最多 {MAX_SUB_PAGES * 20} 条），"
+                            f"rpid={new_rpid} 的楼中楼未抓全。")
                 again = timed_input(f"\n  {Ansi.bold('继续爬取其他楼层？[y/n]')}: ").strip().lower()
         except (EOFError, KeyboardInterrupt):
             pass

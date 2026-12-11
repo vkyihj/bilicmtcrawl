@@ -368,7 +368,7 @@ class TestReplyJournal(unittest.TestCase):
 
 
 class TestInfoMd(unittest.TestCase):
-    """信息.md 生成与备注追加。"""
+    """view.md 生成与备注追加。"""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -388,7 +388,7 @@ class TestInfoMd(unittest.TestCase):
         self._tmp.cleanup()
 
     def read(self):
-        with open(os.path.join(self.dir, '信息.md'), encoding='utf-8') as f:
+        with open(os.path.join(self.dir, 'view.md'), encoding='utf-8') as f:
             return f.read()
 
     def test_write_overview_and_raw_json(self):
@@ -403,13 +403,23 @@ class TestInfoMd(unittest.TestCase):
 
     def test_append_note_and_missing_file(self):
         m.append_info_md_note(self.dir, '没文件时不应创建')
-        self.assertFalse(os.path.exists(os.path.join(self.dir, '信息.md')))
+        self.assertFalse(os.path.exists(os.path.join(self.dir, 'view.md')))
 
         with redirect_stdout(io.StringIO()):
             m.save_view_info_md(self.dir, self.view, self.info)
         m.append_info_md_note(self.dir, '截断说明')
         self.assertIn('## 本次抓取备注', self.read())
         self.assertIn('截断说明', self.read())
+
+    def test_multiple_notes_share_one_section(self):
+        with redirect_stdout(io.StringIO()):
+            m.save_view_info_md(self.dir, self.view, self.info)
+        m.append_info_md_note(self.dir, '第一条')
+        m.append_info_md_note(self.dir, '第二条')
+        content = self.read()
+        self.assertEqual(content.count('## 本次抓取备注'), 1)
+        self.assertIn('第一条', content)
+        self.assertIn('第二条', content)
 
 
 class TestOutputFiles(unittest.TestCase):
@@ -461,6 +471,67 @@ class TestOutputFiles(unittest.TestCase):
         self.assertIn('[置顶][一级]', content)
         self.assertIn('[楼中楼]', content)
         self.assertIn('🖼 https://x/1.jpg', content)
+
+    def test_output_order_follows_hot_sort(self):
+        comments = [
+            {'rpid': 1, 'root': 0, 'uname': 'A', 'uid': '1', 'level': 0,
+             'message': 'low', 'ctime': 200, 'like': 1, 'rcount': 0, 'parent': 0,
+             'pic_urls': [], 'is_top': False},
+            {'rpid': 2, 'root': 0, 'uname': 'B', 'uid': '2', 'level': 0,
+             'message': 'hot', 'ctime': 100, 'like': 9, 'rcount': 0, 'parent': 0,
+             'pic_urls': [], 'is_top': False},
+        ]
+        with mock.patch.object(m, '_now_ts_tag', return_value='20260101_000000'), \
+                redirect_stdout(io.StringIO()):
+            m.output_mode1_mode2(comments, {'title': 'T'}, 'BV1',
+                                 '按热度', self.dir, 'hot')
+        with open(os.path.join(self.dir, 'comments_BV1_hot_20260101_000000.json'),
+                  encoding='utf-8') as f:
+            data = json.load(f)
+        # like 倒序，而非 ctime 倒序
+        self.assertEqual([c['rpid'] for c in data['comments']], [2, 1])
+
+    def test_output_order_follows_reply_sort(self):
+        comments = [
+            {'rpid': 1, 'root': 0, 'uname': 'A', 'uid': '1', 'level': 0,
+             'message': 'few', 'ctime': 300, 'like': 0, 'rcount': 1, 'parent': 0,
+             'pic_urls': [], 'is_top': False},
+            {'rpid': 2, 'root': 0, 'uname': 'B', 'uid': '2', 'level': 0,
+             'message': 'many', 'ctime': 100, 'like': 0, 'rcount': 7, 'parent': 0,
+             'pic_urls': [], 'is_top': False},
+        ]
+        with mock.patch.object(m, '_now_ts_tag', return_value='20260101_000000'), \
+                redirect_stdout(io.StringIO()):
+            m.output_mode1_mode2(comments, {'title': 'T'}, 'BV1',
+                                 '按回复数', self.dir, 'reply')
+        with open(os.path.join(self.dir, 'comments_BV1_reply_20260101_000000.json'),
+                  encoding='utf-8') as f:
+            data = json.load(f)
+        # rcount 倒序
+        self.assertEqual([c['rpid'] for c in data['comments']], [2, 1])
+
+
+class TestSubReplyTruncation(unittest.TestCase):
+    """单层楼中楼撞 2000 条上限时返回 truncated=True。"""
+
+    def test_truncated_after_max_pages(self):
+        def fake_request(session, url, params, **kwargs):
+            base = (params['pn'] - 1) * 20
+            return {'code': 0, 'data': {'replies': [
+                {'rpid': base + i, 'root': 1, 'parent': 1,
+                 'member': {'uname': 'u', 'mid': 9,
+                            'level_info': {'current_level': 1}},
+                 'content': {'message': 'x'}, 'like': 0, 'ctime': 1}
+                for i in range(20)]}}
+
+        with mock.patch.object(m, 'request_wbi', side_effect=fake_request), \
+                mock.patch.object(m.time, 'sleep'), \
+                redirect_stdout(io.StringIO()):
+            replies, partial, truncated = m.fetch_replies_for_root(None, 1, 1)
+
+        self.assertEqual(len(replies), m.MAX_SUB_PAGES * 20)
+        self.assertFalse(partial)
+        self.assertTrue(truncated)
 
 
 class TestCookieFile(unittest.TestCase):
