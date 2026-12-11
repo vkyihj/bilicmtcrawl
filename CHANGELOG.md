@@ -1,5 +1,14 @@
 # 变更记录
 
+v3.3.20 变更记录：
+  - 新增：--sort-by time|hot|reply，抓取排序与输出排序解耦（模式 1/2）
+      · 用法：按时间排序抓取（覆盖最好），再按热度/回复数输出
+      · 文件名仍使用抓取排序标签，避免混淆数据来源
+      · JSON 顶层新增 sort: {crawl, output}；TXT 头部同时标注两种排序
+      · 模式 3 传入该参数时提示已忽略
+  - 测试：新增 --sort-by 解析与输出覆盖用例，共 58 条
+  - 文档：README 补充参数用法、JSON 字段与排序说明
+
 v3.3.19 变更记录：
   - 变更：输出目录中的 `信息.md` 更名为 `view.md`
       · 新增常量 VIEW_MD_NAME，save_view_info_md / append_info_md_note 统一引用

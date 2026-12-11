@@ -491,6 +491,26 @@ class TestOutputFiles(unittest.TestCase):
         # like 倒序，而非 ctime 倒序
         self.assertEqual([c['rpid'] for c in data['comments']], [2, 1])
 
+    def test_output_tag_overrides_crawl_tag(self):
+        comments = [
+            {'rpid': 1, 'root': 0, 'uname': 'A', 'uid': '1', 'level': 0,
+             'message': 'low', 'ctime': 200, 'like': 1, 'rcount': 0, 'parent': 0,
+             'pic_urls': [], 'is_top': False},
+            {'rpid': 2, 'root': 0, 'uname': 'B', 'uid': '2', 'level': 0,
+             'message': 'hot', 'ctime': 100, 'like': 9, 'rcount': 0, 'parent': 0,
+             'pic_urls': [], 'is_top': False},
+        ]
+        with mock.patch.object(m, '_now_ts_tag', return_value='20260101_000000'), \
+                redirect_stdout(io.StringIO()):
+            m.output_mode1_mode2(comments, {'title': 'T'}, 'BV1', '按时间',
+                                 self.dir, 'time', output_tag='hot')
+        # 文件名仍用抓取标签 time，内容按 output_tag 排序
+        path = os.path.join(self.dir, 'comments_BV1_time_20260101_000000.json')
+        with open(path, encoding='utf-8') as f:
+            data = json.load(f)
+        self.assertEqual([c['rpid'] for c in data['comments']], [2, 1])
+        self.assertEqual(data['sort'], {'crawl': 'time', 'output': 'hot'})
+
     def test_output_order_follows_reply_sort(self):
         comments = [
             {'rpid': 1, 'root': 0, 'uname': 'A', 'uid': '1', 'level': 0,
@@ -532,6 +552,15 @@ class TestSubReplyTruncation(unittest.TestCase):
         self.assertEqual(len(replies), m.MAX_SUB_PAGES * 20)
         self.assertFalse(partial)
         self.assertTrue(truncated)
+
+
+class TestCliArgs(unittest.TestCase):
+    """命令行参数：--sort-by 的默认值与取值。"""
+
+    def test_sort_by_default_and_value(self):
+        self.assertIsNone(m.parse_args([]).sort_by)
+        self.assertEqual(m.parse_args(['--sort-by', 'hot']).sort_by, 'hot')
+        self.assertEqual(m.parse_args(['--sort-by', 'reply']).sort_by, 'reply')
 
 
 class TestCookieFile(unittest.TestCase):

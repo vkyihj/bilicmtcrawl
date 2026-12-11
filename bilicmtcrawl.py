@@ -143,6 +143,9 @@ SORT_OPTIONS = {
     '3': {'label': '💬 回复数排序（讨论最热烈在前）',                   'sort': 2, 'nohot': 0, 'tag': 'reply'},
 }
 
+# 输出排序短标签（--sort-by 用；与抓取排序解耦）
+OUTPUT_SORT_LABELS = {'time': '时间', 'hot': '热度', 'reply': '回复数'}
+
 SPEED_OPTIONS = {
     '1': {'label': '🚀 快速（主间隔 0.8~1.5s，楼中楼 0.5~1.0s，风险较高）',
           'main_min': 0.8, 'main_max': 1.5, 'sub_min': 0.5, 'sub_max': 1.0},
@@ -1379,13 +1382,17 @@ def _output_sort_key(c: dict, sort_tag: str) -> tuple:
 
 
 def output_mode1_mode2(all_comments: list, video_info: dict, bvid: str,
-                       sort_label: str, output_dir: str, sort_tag: str = 'time'):
+                       sort_label: str, output_dir: str, sort_tag: str = 'time',
+                       output_tag: str | None = None):
     """
-    输出模式1/模式2的爬取结果：按所选排序（sort_tag）排序后写入 JSON 与 TXT，
-    并打印汇总。JSON 含视频信息、统计（总数/一级/楼中楼/去重用户数）与全部评论。
+    输出模式1/模式2的爬取结果，并打印汇总。
+    sort_tag 为抓取排序（决定文件名标签），output_tag 为输出排序（缺省跟随抓取）；
+    两者分离时可用时间排序抓取、按热度/回复数输出。
+    JSON 含视频信息、排序元信息、统计（总数/一级/楼中楼/去重用户数）与全部评论。
     文件写入 output_dir（按视频标题命名的文件夹）。
     """
-    all_comments.sort(key=lambda c: _output_sort_key(c, sort_tag))
+    out_tag = output_tag or sort_tag
+    all_comments.sort(key=lambda c: _output_sort_key(c, out_tag))
     root_count = sum(1 for c in all_comments if c['root'] == 0)
     sub_count = sum(1 for c in all_comments if c['root'] != 0)
 
@@ -1401,6 +1408,7 @@ def output_mode1_mode2(all_comments: list, video_info: dict, bvid: str,
     top_count = sum(1 for c in all_comments if c.get('is_top'))
     result = {
         'video': video_info,
+        'sort': {'crawl': tag, 'output': out_tag},
         'stats': {
             'total': len(all_comments),
             'root': root_count,
@@ -1417,7 +1425,8 @@ def output_mode1_mode2(all_comments: list, video_info: dict, bvid: str,
 
     with open(txt_path, 'w', encoding='utf-8') as f:
         f.write(f"视频: {video_info.get('title','?')}  BVID: {bvid}\n")
-        f.write(f"排序: {sort_label}  总{len(all_comments)}条 "
+        f.write(f"排序: {sort_label}  输出排序: {OUTPUT_SORT_LABELS.get(out_tag, out_tag)}"
+                f"  总{len(all_comments)}条 "
                 f"(一级{root_count} + 楼中楼{sub_count})  用户{len(uc)}人  置顶{top_count}条\n")
         f.write(f"含图评论: {pic_comments}条  图片总数: {pic_total}张\n")
         f.write("=" * 70 + "\n\n")
@@ -1771,6 +1780,8 @@ def show_summary_and_confirm(mode: int, bvid: str, **kwargs) -> bool:
     print(f"  BVID:       {Ansi.cyan(bvid)}")
     if mode in (1, 2):
         print(f"  排序:       {Ansi.cyan(kwargs.get('sort_label', '?'))}")
+        if kwargs.get('output_label'):
+            print(f"  输出排序:   {Ansi.cyan(kwargs['output_label'])}")
     if mode == 3:
         print(f"  root_rpid:  {Ansi.cyan(kwargs.get('root_rpid', '?'))}")
         print(f"  展示方式:   {Ansi.cyan('树形结构' if kwargs.get('display_mode') == 'tree' else '时间顺序')}")
@@ -1819,10 +1830,14 @@ def parse_args(argv=None) -> argparse.Namespace:
             '  python bilicmtcrawl.py\n'
             '  python bilicmtcrawl.py --out /sdcard/bili_data\n'
             '  BILI_OUT=./data python bilicmtcrawl.py\n'
+            '  python bilicmtcrawl.py --sort-by hot   # 按时间抓取、按热度输出\n'
         ),
     )
     parser.add_argument('-o', '--out', metavar='DIR', default=None,
                         help='输出根目录（默认：脚本所在目录/out）')
+    parser.add_argument('--sort-by', choices=['time', 'hot', 'reply'], default=None,
+                        help='输出排序（模式 1/2）：time/hot/reply；'
+                             '默认跟随抓取排序。可用于时间排序抓取后按热度/回复数输出')
     return parser.parse_args(argv)
 
 
@@ -1843,6 +1858,9 @@ def main():
 
     mode = select_mode()
 
+    if args.sort_by and mode == 3:
+        cprint(Ansi.yellow, "  ⚠ --sort-by 只作用于模式 1/2，模式 3 已忽略")
+
     cookie_str = input_cookie_interactive()
     if not cookie_str:
         cprint(Ansi.red, "❌ Cookie不能为空")
@@ -1853,6 +1871,12 @@ def main():
     sort_type, nohot, sort_label, sort_tag = 0, 1, SORT_OPTIONS['1']['label'], SORT_OPTIONS['1']['tag']
     if mode in (1, 2):
         sort_type, nohot, sort_label, sort_tag = select_sort()
+
+    output_sort_tag = args.sort_by if mode in (1, 2) else None
+    if output_sort_tag:
+        cprint(Ansi.cyan,
+               f"  📊 输出排序: {OUTPUT_SORT_LABELS[output_sort_tag]}"
+               f"（抓取仍按 {sort_label}）")
 
     root_rpid = None
     display_mode = 'tree'
@@ -1868,6 +1892,7 @@ def main():
     SUB_DELAY_MIN, SUB_DELAY_MAX = sub_min, sub_max
 
     if not show_summary_and_confirm(mode, bvid, sort_label=sort_label,
+                                     output_label=OUTPUT_SORT_LABELS.get(output_sort_tag),
                                      root_rpid=root_rpid,
                                      display_mode=display_mode):
         cprint(Ansi.yellow, "\n已取消")
@@ -1997,7 +2022,8 @@ def main():
                 f"{MAX_SUB_PAGES * 20} 条），以下 rpid 的楼中楼未抓全："
                 + ", ".join(str(x) for x in truncated_rpids))
 
-        output_mode1_mode2(all_comments, video_info, bvid, sort_label, output_dir, sort_tag)
+        output_mode1_mode2(all_comments, video_info, bvid, sort_label, output_dir,
+                           sort_tag, output_tag=output_sort_tag)
         remove_checkpoint(ckpt_reply)
         remove_checkpoint(ckpt_root)
 
@@ -2031,7 +2057,8 @@ def main():
             cprint(Ansi.green, f"✅ 一级评论: {len(root_comments)} 条（接口报告约 {total_count} 条）")
         else:
             cprint(Ansi.green, f"✅ 一级评论: {len(root_comments)} 条")
-        output_mode1_mode2(root_comments, video_info, bvid, sort_label, output_dir, sort_tag)
+        output_mode1_mode2(root_comments, video_info, bvid, sort_label, output_dir,
+                           sort_tag, output_tag=output_sort_tag)
         remove_checkpoint(ckpt_root)
 
     elif mode == 3:

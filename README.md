@@ -39,6 +39,7 @@ python bilicmtcrawl.py
 python bilicmtcrawl.py --out /sdcard/bili_data    # 指定任意目录
 BILI_OUT=./data python bilicmtcrawl.py            # 或用环境变量
 python bilicmtcrawl.py --help                     # 查看参数说明
+python bilicmtcrawl.py --sort-by hot              # 按时间抓取，按热度输出（模式 1/2）
 ```
 
 ## 测试
@@ -85,6 +86,8 @@ python -m unittest discover -s tests -v
 | 3 | 回复数 (sort=2, nohot=0) | `reply` | 讨论最热烈在前，翻页有上限 |
 
 > 输出顺序跟随所选排序：时间 → `ctime` 倒序；热度 → `like` 倒序；回复数 → `rcount` 倒序；同值按时间倒序。JSON 与 TXT 顺序一致。
+>
+> 抓取与输出可分离：`--sort-by hot|reply|time` 让时间排序抓取的结果按热度/回复数输出，文件名仍使用抓取排序标签（便于区分数据来源）。
 
 ## Cookie
 
@@ -111,7 +114,7 @@ python -m unittest discover -s tests -v
 ```
 
 - `view.md` 每次运行覆盖为最新快照；评论文件带时间戳、互不覆盖；检查点按排序固定命名、随进度更新，任务成功后删除
-- JSON 为完整结构化数据，TXT 为可读文本
+- JSON 为完整结构化数据，TXT 为可读文本；JSON 顶层 `sort` 记录抓取/输出排序（`crawl` / `output`），TXT 头部同时标注两者
 - 评论正文配图：JSON 保留完整图片对象，TXT 在正文后追加 `🖼 图片链接`（仅 URL）
 - 置顶评论：JSON 中 `is_top` 为 `true`；TXT 行首以 `[置顶][一级]` 标记；TXT 头部与终端汇总均含置顶条数
 - 模式 3 的 JSON 中，`replies_flat` 为扁平列表（不含 `children` 字段），`reply_tree` 为树结构
@@ -122,6 +125,7 @@ JSON 结构（模式 1/2）：
 ```json
 {
   "video": {"aid": 123, "bvid": "BV...", "title": "标题"},
+  "sort": {"crawl": "time", "output": "hot"},
   "stats": {"total": 1523, "root": 847, "sub": 676, "users": 523,
             "pic_comments": 42, "pic_total": 57, "top": 1},
   "comments": [
@@ -239,6 +243,7 @@ JSON 结构（模式 1/2）：
 | 计时 | `总耗时 = 实际耗时 − 用户输入等待`（`timed_input` 累计） |
 | 输出目录 | 脚本所在目录的 `out/` 下按视频标题自动命名，view 完整信息存为 `view.md` |
 | 输出根目录 | `--out DIR` > `BILI_OUT` > 脚本目录/out（相对路径按 cwd 解析） |
+| 输出排序 | `--sort-by time/hot/reply`（模式 1/2）；默认跟随抓取排序，文件名仍用抓取标签 |
 
 
 请合理使用本脚本，尊重 B 站用户内容及平台规则，设置合理的爬取间隔，避免对服务器造成不必要的压力。
