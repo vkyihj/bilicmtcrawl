@@ -21,11 +21,11 @@
 
 ## 版本与兼容性
 
-当前版本 **`4.1.0`**，输出 schema **`1`**：
+当前版本 **`4.2.0`**，输出 schema **`2`**：
 
 ```bash
 python bilicmtcrawl.py --version
-# bilicmtcrawl.py 4.1.0 (schema 1)
+# bilicmtcrawl.py 4.2.0 (schema 2)
 ```
 
 版本规则遵循语义化版本（SemVer）：
@@ -146,7 +146,7 @@ B 站单种排序最多翻到 5020 条一级评论。`--union` 让脚本在**时
 ```
 
 - `view.md` 每次运行覆盖为最新快照；评论文件带时间戳、互不覆盖；检查点按排序固定命名、随进度更新，任务成功后删除
-- JSON 为完整结构化数据，TXT 为可读文本；JSON 顶层 `sort` 记录抓取/输出排序（`crawl` / `output`），TXT 头部同时标注两者；`--union` 时另含 `union` 块
+- JSON 为完整结构化数据，TXT 为可读文本；JSON 顶层 `sort` 记录抓取/输出排序（`crawl` / `output`），TXT 头部同时标注两者；`truncation` 记录截断状态；`--union` 时另含 `union` 块
 - 评论正文配图：JSON 保留完整图片对象，TXT 在正文后追加 `🖼 图片链接`（仅 URL）
 - 置顶评论：JSON 中 `is_top` 为 `true`；TXT 行首以 `[置顶][一级]` 标记；TXT 头部与终端汇总均含置顶条数
 - 模式 3 的 JSON 中，`replies_flat` 为扁平列表（不含 `children` 字段），`reply_tree` 为树结构
@@ -160,6 +160,7 @@ JSON 结构（模式 1/2）：
   "sort": {"crawl": "time", "output": "hot"},
   "stats": {"total": 1523, "root": 847, "sub": 676, "users": 523,
             "pic_comments": 42, "pic_total": 57, "top": 1},
+  "truncation": {"root": false, "subreply_rpids": []},
   "comments": [
     {
       "rpid": 1234567890, "oid": 123, "root": 0, "parent": 0,
@@ -175,6 +176,8 @@ JSON 结构（模式 1/2）：
   ]
 }
 ```
+
+`truncation.root` 为 `true` 表示一级评论撞到单池 5020 条上限；`truncation.subreply_rpids` 列出楼中楼撞到单层 2000 条上限的楼层（模式 3 为该层 rpid）。字段在模式 1/2/3 中均存在。
 
 | 字段 | 含义 |
 |---|---|

@@ -27,8 +27,8 @@ from datetime import datetime
 from collections import Counter
 
 # ── 版本：单一真源（--version、JSON generator、git tag 均以此为准）──
-__version__ = '4.1.0'
-SCHEMA_VERSION = 1     # JSON 输出结构版本，字段增删时递增
+__version__ = '4.2.0'
+SCHEMA_VERSION = 2     # JSON 输出结构版本，字段增删时递增
 
 # --- tqdm 可选依赖（未安装时自动降级为无进度条）---
 try:
@@ -1543,12 +1543,14 @@ def _output_sort_key(c: dict, sort_tag: str) -> tuple:
 def output_mode1_mode2(all_comments: list, video_info: dict, bvid: str,
                        sort_label: str, output_dir: str, sort_tag: str = 'time',
                        output_tag: str | None = None,
-                       union_info: dict | None = None):
+                       union_info: dict | None = None,
+                       truncation: dict | None = None):
     """
     输出模式1/模式2的爬取结果，并打印汇总。
     sort_tag 为抓取排序（决定文件名标签），output_tag 为输出排序（缺省跟随抓取）；
     两者分离时可用时间排序抓取、按热度/回复数输出。
-    JSON 含视频信息、排序元信息、统计（总数/一级/楼中楼/去重用户数）与全部评论。
+    JSON 含视频信息、排序元信息、统计（总数/一级/楼中楼/去重用户数）、
+    截断状态（truncation）与全部评论。
     文件写入 output_dir（按视频标题命名的文件夹）。
     """
     out_tag = output_tag or sort_tag
@@ -1582,6 +1584,11 @@ def output_mode1_mode2(all_comments: list, video_info: dict, bvid: str,
             'top': top_count,
         },
         'comments': all_comments,
+        # 机器可读的完整性标记：一级撞 5020、楼中楼撞单层 2000
+        'truncation': {
+            'root': bool((truncation or {}).get('root')),
+            'subreply_rpids': sorted((truncation or {}).get('subreply_rpids') or []),
+        },
     }
     if union_info:
         result['union'] = union_info
@@ -1620,7 +1627,7 @@ def output_mode1_mode2(all_comments: list, video_info: dict, bvid: str,
 
 def output_mode3(root_comment: dict, replies: list, tree_root: dict,
                  video_info: dict, bvid: str, root_rpid: int,
-                 display_mode: str, output_dir: str):
+                 display_mode: str, output_dir: str, truncated: bool = False):
     """
     输出模式3结果：按 display_mode（tree/flat）在终端展示，并写入 JSON 与 TXT 文件。
     文件包含根评论、楼中楼扁平列表与回复树结构。文件写入 output_dir。
@@ -1660,6 +1667,10 @@ def output_mode3(root_comment: dict, replies: list, tree_root: dict,
             'replies_flat': replies_flat,
             'reply_tree': tree_root,
             'display_mode': display_mode,
+            'truncation': {
+                'root': False,
+                'subreply_rpids': [root_rpid] if truncated else [],
+            },
         }, f, ensure_ascii=False, indent=2)
 
     with open(txt_path, 'w', encoding='utf-8') as f:
@@ -1693,13 +1704,14 @@ def record_truncation_notes(output_dir: str, truncated_rpids: list):
 def finalize_mode1(all_comments: list, video_info: dict, bvid: str,
                    sort_label: str, output_dir: str, sort_tag: str,
                    output_tag: str | None, union_info: dict | None,
-                   checkpoint_files: list):
+                   checkpoint_files: list, truncation: dict | None = None):
     """
     模式 1 收尾：先落盘，成功后再清理检查点。
     落盘抛异常时清理不会执行，检查点保留以便续爬。
     """
     output_mode1_mode2(all_comments, video_info, bvid, sort_label, output_dir,
-                       sort_tag, output_tag=output_tag, union_info=union_info)
+                       sort_tag, output_tag=output_tag, union_info=union_info,
+                       truncation=truncation)
     for path in checkpoint_files:
         remove_checkpoint(path)
 
@@ -1709,7 +1721,7 @@ def finalize_mode3(root_comment: dict, replies: list, tree_root: dict,
                    display_mode: int, output_dir: str, truncated: bool):
     """模式 3 收尾：先落盘，再记录截断备注。"""
     output_mode3(root_comment, replies, tree_root, video_info, bvid,
-                 root_rpid, display_mode, output_dir)
+                 root_rpid, display_mode, output_dir, truncated)
     if truncated:
         record_truncation_notes(output_dir, [root_rpid])
 
@@ -2226,7 +2238,8 @@ def main():
             _ckpts.append(ckpt_hot)
         finalize_mode1(all_comments, video_info, bvid, sort_label, output_dir,
                        sort_tag, output_sort_tag,
-                       union_info if union_enabled else None, _ckpts)
+                       union_info if union_enabled else None, _ckpts,
+                       {'root': root_truncated, 'subreply_rpids': truncated_rpids})
 
     elif mode == 2:
         # ═══ 模式2：仅一级评论 ═══
@@ -2270,7 +2283,8 @@ def main():
             cprint(Ansi.green, f"✅ {_root_label}: {len(root_comments)} 条")
         output_mode1_mode2(root_comments, video_info, bvid, sort_label, output_dir,
                            sort_tag, output_tag=output_sort_tag,
-                           union_info=union_info if union_enabled else None)
+                           union_info=union_info if union_enabled else None,
+                           truncation={'root': root_truncated, 'subreply_rpids': []})
         remove_checkpoint(ckpt_root)
         if union_info.get('applied'):
             remove_checkpoint(ckpt_hot)

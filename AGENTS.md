@@ -31,7 +31,7 @@ python bilicmtcrawl.py --out /tmp/bili_data  # 真实抓取（需要 Cookie，�
 
 ## 版本规则
 
-采用语义化版本（SemVer），当前 **4.1.0**，输出 schema **1**。
+采用语义化版本（SemVer），当前 **4.2.0**，输出 schema **2**。
 
 | 位 | 何时递增 | 例子 |
 |---|---|---|
@@ -89,8 +89,9 @@ python bilicmtcrawl.py --out /tmp/bili_data  # 真实抓取（需要 Cookie，�
 
 ## 数据契约
 
-JSON 顶层（模式 1/2）：`video`、`generator`、`schema`、`sort`、`stats`、`comments`。
-JSON 顶层（模式 3）：`video`、`generator`、`schema`、`root_comment`、`stats`、`replies_flat`、`reply_tree`、`display_mode`。
+JSON 顶层（模式 1/2）：`video`、`generator`、`schema`、`sort`、`stats`、`truncation`、`comments`。
+JSON 顶层（模式 3）：`video`、`generator`、`schema`、`root_comment`、`stats`、`replies_flat`、`reply_tree`、`display_mode`、`truncation`。
+`truncation`：`root`（一级是否撞 5020）+ `subreply_rpids`（楼中楼撞 2000 的楼层），三模式一致。
 `--union` 启用时（模式 1/2）另有 `union`：`applied` / `pools` / `overlap` / `merged` / `skipped`。
 
 TXT 标记：`[一级]` / `[楼中楼]` / `[置顶]`，配图链接前缀 `🖼`。

@@ -531,6 +531,30 @@ class TestOutputFiles(unittest.TestCase):
         self.assertEqual([c['rpid'] for c in data['comments']], [2, 1])
         self.assertEqual(data['sort'], {'crawl': 'time', 'output': 'hot'})
 
+    def test_truncation_block_defaults_false(self):
+        with mock.patch.object(m, '_now_ts_tag', return_value='20260101_000010'), \
+                redirect_stdout(io.StringIO()):
+            m.output_mode1_mode2(list(self.comments), {'title': 'T'}, 'BV1',
+                                 '按时间', self.dir, 'time')
+        path = os.path.join(self.dir, 'comments_BV1_time_20260101_000010.json')
+        with open(path, encoding='utf-8') as f:
+            data = json.load(f)
+        self.assertEqual(data['truncation'],
+                         {'root': False, 'subreply_rpids': []})
+
+    def test_truncation_block_records_root_and_sorted_rpids(self):
+        with mock.patch.object(m, '_now_ts_tag', return_value='20260101_000011'), \
+                redirect_stdout(io.StringIO()):
+            m.output_mode1_mode2(list(self.comments), {'title': 'T'}, 'BV1',
+                                 '按时间', self.dir, 'time',
+                                 truncation={'root': True,
+                                             'subreply_rpids': [333, 111]})
+        path = os.path.join(self.dir, 'comments_BV1_time_20260101_000011.json')
+        with open(path, encoding='utf-8') as f:
+            data = json.load(f)
+        self.assertEqual(data['truncation'],
+                         {'root': True, 'subreply_rpids': [111, 333]})
+
     def test_union_tag_and_json_block(self):
         info = {'applied': True, 'overlap': 1, 'merged': 3,
                 'pools': [{'sort': 'time', 'fetched': 2, 'truncated': True},
@@ -588,6 +612,41 @@ class TestOutputFiles(unittest.TestCase):
             data = json.load(f)
         # rcount 倒序
         self.assertEqual([c['rpid'] for c in data['comments']], [2, 1])
+
+
+class TestOutputMode3Truncation(unittest.TestCase):
+    """模式 3 的截断状态写入 JSON。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.dir = self._tmp.name
+        self.root = {'rpid': 111, 'root': 0, 'parent': 0, 'uname': 'A',
+                     'uid': '1', 'level': 1, 'message': 'm', 'pic_urls': [],
+                     'like': 0, 'ctime': 1,
+                     'pictures': [], 'rcount': 0, 'is_top': False}
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _run(self, truncated, ts):
+        with mock.patch.object(m, '_now_ts_tag', return_value=ts), \
+                redirect_stdout(io.StringIO()):
+            m.output_mode3(dict(self.root), [], {}, {'title': 'T'}, 'BV1',
+                           111, 'flat', self.dir, truncated)
+        path = os.path.join(self.dir, f'replies_BV1_root111_flat_{ts}.json')
+        with open(path, encoding='utf-8') as f:
+            return json.load(f)
+
+    def test_truncated_floor_recorded(self):
+        data = self._run(True, '20260101_000020')
+        self.assertEqual(data['truncation'],
+                         {'root': False, 'subreply_rpids': [111]})
+        self.assertEqual(data['schema'], m.SCHEMA_VERSION)
+
+    def test_complete_floor_has_empty_list(self):
+        data = self._run(False, '20260101_000021')
+        self.assertEqual(data['truncation'],
+                         {'root': False, 'subreply_rpids': []})
 
 
 class TestUnionMerge(unittest.TestCase):
