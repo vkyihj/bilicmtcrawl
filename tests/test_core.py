@@ -354,17 +354,19 @@ class TestReplyJournal(unittest.TestCase):
     def test_append_and_load_two_floors(self):
         m._append_reply_journal(self.cp, 111, [{'rpid': 1}])
         m._append_reply_journal(self.cp, 222, [{'rpid': 2}])
-        done, replies = m._load_reply_journal(self.cp)
+        done, replies, truncated = m._load_reply_journal(self.cp)
         self.assertEqual(done, {111, 222})
         self.assertEqual([r['rpid'] for r in replies], [1, 2])
+        self.assertEqual(truncated, set())
 
     def test_corrupted_last_line_is_skipped(self):
         m._append_reply_journal(self.cp, 111, [{'rpid': 1}])
         with open(m._reply_journal_path(self.cp), 'a', encoding='utf-8') as f:
             f.write('{broken\n')
-        done, replies = m._load_reply_journal(self.cp)
+        done, replies, truncated = m._load_reply_journal(self.cp)
         self.assertEqual(done, {111})
         self.assertEqual(len(replies), 1)
+        self.assertEqual(truncated, set())
 
 
 class TestInfoMd(unittest.TestCase):
@@ -638,6 +640,81 @@ class TestSubReplyTruncation(unittest.TestCase):
         self.assertEqual(len(replies), m.MAX_SUB_PAGES * 20)
         self.assertFalse(partial)
         self.assertTrue(truncated)
+
+    def test_last_page_short_is_not_truncated(self):
+        """末页不满 20 条时已确定没有更多，不应标记截断（D1）。"""
+
+        def fake_request(session, url, params, **kwargs):
+            pn = params['pn']
+            n = 3 if pn == m.MAX_SUB_PAGES else 20
+            base = (pn - 1) * 20
+            return {'code': 0, 'data': {'replies': [
+                {'rpid': base + i, 'root': 1, 'parent': 1,
+                 'member': {'uname': 'u', 'mid': 9,
+                            'level_info': {'current_level': 1}},
+                 'content': {'message': 'x'}, 'like': 0, 'ctime': 1}
+                for i in range(n)]}}
+
+        with mock.patch.object(m, 'request_wbi', side_effect=fake_request), \
+                mock.patch.object(m.time, 'sleep'), \
+                redirect_stdout(io.StringIO()):
+            replies, partial, truncated = m.fetch_replies_for_root(None, 1, 1)
+
+        self.assertEqual(len(replies), (m.MAX_SUB_PAGES - 1) * 20 + 3)
+        self.assertFalse(partial)
+        self.assertFalse(truncated)
+
+
+class _FakeTqdm:
+    def __init__(self, iterable):
+        self._iterable = iterable
+
+    def __iter__(self):
+        return iter(self._iterable)
+
+    def set_description(self, *args, **kwargs):
+        pass
+
+    def close(self):
+        pass
+
+
+class TestSubReplyResume(unittest.TestCase):
+    """楼中楼续传后仍应报告此前的截断状态（D2）。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.cp = os.path.join(self._tmp.name, 'checkpoint.json')
+        self.roots = [
+            {'rpid': 111, 'root': 0, 'uname': 'A', 'uid': '1', 'level': 1,
+             'message': 'm', 'ctime': 1, 'like': 0, 'parent': 0,
+             'pic_urls': [], 'rcount': 3, 'is_top': False},
+        ]
+        self.replies = [{'rpid': 9001, 'root': 111, 'uname': 'u', 'uid': '9',
+                         'level': 1, 'message': 'r', 'ctime': 2, 'like': 0,
+                         'parent': 111, 'pic_urls': [], 'is_top': False}]
+        self.tqdm_patch = mock.patch.object(
+            m, 'tqdm', side_effect=lambda it=None, **kw: _FakeTqdm(it))
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_truncation_survives_resume(self):
+        with self.tqdm_patch, \
+                mock.patch.object(m, 'fetch_replies_for_root',
+                                  return_value=(list(self.replies), False, True)), \
+                redirect_stdout(io.StringIO()):
+            m.fetch_all_replies(None, 1, self.roots, self.cp)   # 第一轮：该楼层撞上限
+
+        with mock.patch.object(m, 'fetch_replies_for_root') as fetch, \
+                mock.patch.object(m, 'tqdm',
+                                  side_effect=lambda it=None, **kw: _FakeTqdm(it)), \
+                redirect_stdout(io.StringIO()):
+            all_data, failed, truncated = m.fetch_all_replies(None, 1, self.roots, self.cp)
+
+        fetch.assert_not_called()          # 续传不应重复请求
+        self.assertEqual(failed, [])
+        self.assertEqual(truncated, [111])  # 当前为 [] → 红灯
 
 
 class TestCliArgs(unittest.TestCase):

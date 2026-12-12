@@ -1087,6 +1087,7 @@ def fetch_replies_for_root(session: requests.Session, aid: int,
     page = 1
     partial = False
     truncated = False
+    last_page_n = 0       # 末页条数：<20 说明已经到底，不能误判截断
     while page <= MAX_SUB_PAGES:
         params = {'type': 1, 'oid': aid, 'root': root_rpid, 'pn': page, 'ps': 20}
         data = request_wbi(session, 'https://api.bilibili.com/x/v2/reply/reply',
@@ -1099,6 +1100,7 @@ def fetch_replies_for_root(session: requests.Session, aid: int,
         sub = data.get('data', {}).get('replies', [])
         if not sub:
             break
+        last_page_n = len(sub)
         for r in sub:
             # 翻页期间新回复插入会导致同一楼中楼跨页重复，按 rpid 去重
             rpid = r.get('rpid')
@@ -1109,7 +1111,8 @@ def fetch_replies_for_root(session: requests.Session, aid: int,
         page += 1
         time.sleep(random.uniform(SUB_DELAY_MIN, SUB_DELAY_MAX))
 
-    if page > MAX_SUB_PAGES:
+    # 只有“翻满页数上限且末页仍是满 20 条”才无法证伪还有更多
+    if page > MAX_SUB_PAGES and last_page_n >= 20:
         truncated = True
         cprint(Ansi.yellow,
                f"  ⚠ root={root_rpid} 楼中楼已达上限 {MAX_SUB_PAGES} 页/"
@@ -1154,15 +1157,17 @@ def _reply_journal_path(checkpoint_file: str) -> str:
     return checkpoint_file + '.jsonl'
 
 
-def _append_reply_journal(checkpoint_file: str, root_rpid: int, replies: list):
+def _append_reply_journal(checkpoint_file: str, root_rpid: int, replies: list,
+                          truncated: bool = False):
     """
-    追加写入一个楼层的楼中楼结果。
+    追加写入一个楼层的楼中楼结果，并记录该层是否撞上限截断。
     逐楼层 append 的成本是 O(1)，替代原先每 5 项把全部楼中楼重写一遍的 O(n²) 写法。
     单行写入被中断最多损坏最后一行，读取时跳过。
     """
     try:
         with open(_reply_journal_path(checkpoint_file), 'a', encoding='utf-8') as f:
-            f.write(json.dumps({'rpid': root_rpid, 'replies': replies},
+            f.write(json.dumps({'rpid': root_rpid, 'replies': replies,
+                                'truncated': bool(truncated)},
                                ensure_ascii=False) + '\n')
             f.flush()
             os.fsync(f.fileno())
@@ -1170,12 +1175,15 @@ def _append_reply_journal(checkpoint_file: str, root_rpid: int, replies: list):
         cprint(Ansi.yellow, f"  ⚠ 楼中楼检查点追加失败: {e}")
 
 
-def _load_reply_journal(checkpoint_file: str) -> tuple[set, list]:
-    """读取楼中楼增量检查点，返回 (已完成 root_rpid 集合, 楼中楼列表)"""
-    done, replies = set(), []
+def _load_reply_journal(checkpoint_file: str) -> tuple[set, list, set]:
+    """
+    读取楼中楼增量检查点。
+    返回 (已完成 root_rpid 集合, 楼中楼列表, 截断楼层集合)；旧文件无 truncated 字段按未截断处理。
+    """
+    done, replies, truncated = set(), [], set()
     path = _reply_journal_path(checkpoint_file)
     if not os.path.exists(path):
-        return done, replies
+        return done, replies, truncated
     try:
         with open(path, 'r', encoding='utf-8') as f:
             for line in f:
@@ -1191,13 +1199,15 @@ def _load_reply_journal(checkpoint_file: str) -> tuple[set, list]:
                     continue
                 done.add(rp)
                 replies.extend(rec.get('replies') or [])
+                if rec.get('truncated'):
+                    truncated.add(rp)
     except Exception as e:
         cprint(Ansi.yellow, f"  ⚠ 楼中楼检查点读取失败: {e}")
-    return done, replies
+    return done, replies, truncated
 
 
 def fetch_all_replies(session: requests.Session, aid: int,
-                      root_comments: list, checkpoint_file: str) -> tuple[list, list]:
+                      root_comments: list, checkpoint_file: str) -> tuple[list, list, list]:
     """
     对所有 rcount>0 的一级评论拉取楼中楼，支持断点续传。
     用已完成的 rpid 集合（done_rpids）标记进度，失败楼层写入 failed_rpids 返回。
@@ -1208,7 +1218,8 @@ def fetch_all_replies(session: requests.Session, aid: int,
     already_checked_rpids = set()
 
     # 优先读 JSONL 增量检查点，同时兼容旧版整文件 JSON 检查点
-    done_rpids, saved = _load_reply_journal(checkpoint_file)
+    done_rpids, saved, _truncated = _load_reply_journal(checkpoint_file)
+    truncated_rpids = sorted(_truncated)      # 续传恢复的截断楼层
     ckpt = load_checkpoint(checkpoint_file)
     if ckpt:
         done_rpids |= set(ckpt.get('done_rpids', []))
@@ -1230,13 +1241,12 @@ def fetch_all_replies(session: requests.Session, aid: int,
 
     if not candidates:
         cprint(Ansi.green, "  ✅ 所有楼中楼已完成或无需拉取")
-        return all_data, [], []
+        return all_data, [], truncated_rpids
 
     total = len(candidates)
     cprint(Ansi.blue, f"  🔍 {total} 条一级评论有待拉楼中楼")
 
     failed_rpids = []
-    truncated_rpids = []
 
     # ETA 移到行首：tqdm 会按终端宽度(ncols)从行尾截断整行，
     # 原先 elapsed/remaining 字段位于行尾，终端宽度 <45 列时预计时间被整段裁掉；
@@ -1272,7 +1282,7 @@ def fetch_all_replies(session: requests.Session, aid: int,
             f'🧵 楼中楼 {done}/{total} 剩{eta_txt} {desc}+{len(sub_replies)}')
 
         # 逐楼层追加写入（O(1)），替代原先每 5 项全量重写（O(n²) I/O）
-        _append_reply_journal(checkpoint_file, rpid, sub_replies)
+        _append_reply_journal(checkpoint_file, rpid, sub_replies, sub_truncated)
 
     pbar.close()
     return all_data, failed_rpids, truncated_rpids
