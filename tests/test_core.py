@@ -664,6 +664,34 @@ class TestSubReplyTruncation(unittest.TestCase):
         self.assertFalse(partial)
         self.assertFalse(truncated)
 
+    def test_partial_on_request_failure_keeps_collected(self):
+        """满页之后请求失败：partial=True、truncated=False，已取数据不丢。"""
+        page = {'code': 0, 'data': {'replies': [
+            {'rpid': i, 'root': 1, 'parent': 1,
+             'member': {'uname': 'u', 'mid': 9,
+                        'level_info': {'current_level': 1}},
+             'content': {'message': 'x'}, 'like': 0, 'ctime': 1}
+            for i in range(20)]}}
+        with mock.patch.object(m, 'request_wbi',
+                               side_effect=[page, None]), \
+                mock.patch.object(m.time, 'sleep'), \
+                redirect_stdout(io.StringIO()):
+            got, partial, truncated = m.fetch_replies_for_root(None, 1, 1)
+        self.assertEqual(len(got), 20)
+        self.assertTrue(partial)
+        self.assertFalse(truncated)
+
+    def test_empty_first_page_is_not_truncated(self):
+        """首页为空：正常结束，不误报 partial/truncated。"""
+        with mock.patch.object(m, 'request_wbi',
+                               return_value={'code': 0, 'data': {'replies': []}}), \
+                mock.patch.object(m.time, 'sleep'), \
+                redirect_stdout(io.StringIO()):
+            got, partial, truncated = m.fetch_replies_for_root(None, 1, 1)
+        self.assertEqual(got, [])
+        self.assertFalse(partial)
+        self.assertFalse(truncated)
+
 
 class _FakeTqdm:
     def __init__(self, iterable):
@@ -677,6 +705,88 @@ class _FakeTqdm:
 
     def close(self):
         pass
+
+
+class TestSubReplyRetry(unittest.TestCase):
+    """fetch_replies_with_retry：交互式重试的分支。"""
+
+    def test_retry_yes_replaces_and_clears_partial(self):
+        first = [{'rpid': 1, 'root': 1}]
+        second = [{'rpid': 1, 'root': 1}, {'rpid': 2, 'root': 1}]
+        with mock.patch.object(m, 'fetch_replies_for_root',
+                               side_effect=[(first, True, False), (second, False, False)]) as fetch, \
+                mock.patch.object(m, 'timed_input', return_value='y'), \
+                redirect_stdout(io.StringIO()):
+            replies, partial, truncated = m.fetch_replies_with_retry(None, 1, 1)
+        self.assertEqual([r['rpid'] for r in replies], [1, 2])   # 整体替换，不叠加
+        self.assertFalse(partial)
+        self.assertFalse(truncated)
+        self.assertEqual(fetch.call_count, 2)
+
+    def test_retry_no_keeps_partial(self):
+        first = [{'rpid': 1, 'root': 1}]
+        with mock.patch.object(m, 'fetch_replies_for_root',
+                               return_value=(first, True, False)) as fetch, \
+                mock.patch.object(m, 'timed_input', return_value='n'), \
+                redirect_stdout(io.StringIO()):
+            replies, partial, truncated = m.fetch_replies_with_retry(None, 1, 1)
+        self.assertEqual(replies, first)
+        self.assertTrue(partial)
+        self.assertFalse(truncated)
+        self.assertEqual(fetch.call_count, 1)
+
+    def test_retry_truncated_is_not_swallowed(self):
+        first = [{'rpid': 1, 'root': 1}]
+        with mock.patch.object(m, 'fetch_replies_for_root',
+                               side_effect=[(first, True, False), (first, False, True)]) as fetch, \
+                mock.patch.object(m, 'timed_input', return_value='y'), \
+                redirect_stdout(io.StringIO()):
+            replies, partial, truncated = m.fetch_replies_with_retry(None, 1, 1)
+        self.assertFalse(partial)
+        self.assertTrue(truncated)          # 重试后的截断状态不能被吞掉
+        self.assertEqual(fetch.call_count, 2)
+
+
+class TestFetchAllReplies(unittest.TestCase):
+    """fetch_all_replies：失败/截断楼层的聚合。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.cp = os.path.join(self._tmp.name, 'checkpoint.json')
+        self.roots = [
+            {'rpid': 111, 'root': 0, 'uname': 'A', 'uid': '1', 'level': 1,
+             'message': 'm', 'ctime': 1, 'like': 0, 'parent': 0,
+             'pic_urls': [], 'rcount': 2, 'is_top': False},
+            {'rpid': 222, 'root': 0, 'uname': 'B', 'uid': '2', 'level': 1,
+             'message': 'm', 'ctime': 1, 'like': 0, 'parent': 0,
+             'pic_urls': [], 'rcount': 1, 'is_top': False},
+            {'rpid': 333, 'root': 0, 'uname': 'C', 'uid': '3', 'level': 1,
+             'message': 'm', 'ctime': 1, 'like': 0, 'parent': 0,
+             'pic_urls': [], 'rcount': 1, 'is_top': False},
+        ]
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_failed_and_truncated_aggregation(self):
+        def fake_fetch(session, aid, rpid):
+            if rpid == 111:
+                return ([{'rpid': 1, 'root': 111}], False, False)
+            if rpid == 222:
+                return ([{'rpid': 2, 'root': 222}], True, False)
+            return ([{'rpid': 3, 'root': 333}], False, True)
+
+        with mock.patch.object(m, 'fetch_replies_for_root', side_effect=fake_fetch), \
+                mock.patch.object(m, 'tqdm',
+                                  side_effect=lambda it=None, **kw: _FakeTqdm(it)), \
+                redirect_stdout(io.StringIO()):
+            all_data, failed, truncated = m.fetch_all_replies(None, 1, self.roots, self.cp)
+
+        self.assertEqual(failed, [222])
+        self.assertEqual(truncated, [333])
+        rpids = [c['rpid'] for c in all_data]
+        self.assertEqual(len(rpids), 6)                 # 3 一级 + 3 楼中楼
+        self.assertEqual(rpids[3:], [1, 2, 3])
 
 
 class TestSubReplyResume(unittest.TestCase):
