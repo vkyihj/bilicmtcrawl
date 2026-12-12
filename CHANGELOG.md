@@ -7,6 +7,19 @@
 - `schema` 独立于工具版本，表示 JSON 输出结构版本，字段增删时递增
 - 3.3.x 为历史编号（3.3.16 缺号，不再追溯）；发布点以 git tag 为准，不再写入 commit message
 
+## [4.1.0] - 2026-12-11
+
+### Added
+- `--union`：时间主池撞接口 5020 上限时，自动按热度补池并按 `rpid` 合并去重（模式 1/2）
+  · 仅在主池 `truncated` 且主池为时间排序时触发；主池网络失败（`partial`）不补池
+  · 输出文件名标签为 `union`；JSON 顶层新增 `union`（pools / overlap / merged / skipped）
+  · 补池使用独立检查点 `checkpoint_*_root_1.json`，成功后随主池一并清理
+- `merge_root_comments` / `fetch_roots_with_union`，版本 4.1.0
+- 测试：合并去重、补池触发/跳过、union 落盘用例，共 64 条
+
+### Changed
+- 一级评论截断备注措辞改为「主池」；启用并集时额外记录每池条数与重叠数
+
 ## [4.0.0] - 2026-12-11
 
 ### Added

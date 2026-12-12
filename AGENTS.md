@@ -25,13 +25,13 @@ python bilicmtcrawl.py --out /tmp/bili_data  # 真实抓取（需要 Cookie，�
 1. **测试必须离线**：不得请求 B 站、不得读 `bilicookie.txt`、不得写入仓库 `out/`。
    `tests/test_core.py` 的 `tearDownModule` 会校验 `out/` 未被污染。
 2. **`bilicookie.txt` 是登录凭据**：已 gitignore，不得提交、不得打印到日志或汇报。
-3. **不自动 commit / push**：只有用户明确要求时才提交，且只 `git add` 本次改动文件。
+3. **不擅自 commit / push**：只有用户明确指令时才提交，且只 `git add` 本次改动文件。
 4. **输出契约变更必须走版本规则**（见下）：改文件名、删/改 JSON 字段属于 MAJOR。
 5. **不为测试引入第三方依赖**：`requests` 是唯一必需依赖，`tqdm` 可选。
 
 ## 版本规则
 
-采用语义化版本（SemVer），当前 **4.0.0**，输出 schema **1**。
+采用语义化版本（SemVer），当前 **4.1.0**，输出 schema **1**。
 
 | 位 | 何时递增 | 例子 |
 |---|---|---|
@@ -63,6 +63,7 @@ python bilicmtcrawl.py --out /tmp/bili_data  # 真实抓取（需要 Cookie，�
 | 落盘 | `sanitize_dirname` / `ensure_output_dir` / `save_view_info_md` / `append_info_md_note` | 目录与 `view.md` |
 | 断点 | `save_checkpoint` / `_append_reply_journal` | 原子写；楼中楼 JSONL 增量 |
 | 抓取 | `_extract_top_items` / `fetch_root_comments` / `fetch_replies_for_root` / `fetch_all_replies` | 一级评论、置顶、楼中楼 |
+| 并集 | `merge_root_comments` / `fetch_roots_with_union` | 时间主池撞上限后补热度池，按 `rpid` 合并 |
 | 展示 | `build_reply_tree` / `print_tree` / `*_to_text_lines` | 树形 / 平铺 |
 | 输出 | `_output_sort_key` / `output_mode1_mode2` / `output_mode3` | 排序、JSON/TXT、统计 |
 | 交互 | `select_*` / `input_*` / `show_summary_and_confirm` | 菜单与确认 |
@@ -79,11 +80,14 @@ python bilicmtcrawl.py --out /tmp/bili_data  # 真实抓取（需要 Cookie，�
 - **抓取排序 ≠ 输出排序**：文件名用抓取标签（`time/hot/reply`），输出顺序由 `output_tag` 决定；
   JSON `sort.crawl` / `sort.output` 记录两者。
 - **输出根目录优先级**：`--out` > `BILI_OUT` > 脚本目录 `out/`；相对路径按 cwd 解析。
+- **并集补池**：只在 `--union`、主池为时间排序、主池 `truncated` 且非 `partial` 时触发；
+  合并按 `rpid`，重复项保留主池记录、`is_top` 取或；补池自身失败只记录 `hot_partial`，不改变主池语义。
 
 ## 数据契约
 
 JSON 顶层（模式 1/2）：`video`、`generator`、`schema`、`sort`、`stats`、`comments`。
 JSON 顶层（模式 3）：`video`、`generator`、`schema`、`root_comment`、`stats`、`replies_flat`、`reply_tree`、`display_mode`。
+`--union` 启用时（模式 1/2）另有 `union`：`applied` / `pools` / `overlap` / `merged` / `skipped`。
 
 TXT 标记：`[一级]` / `[楼中楼]` / `[置顶]`，配图链接前缀 `🖼`。
 

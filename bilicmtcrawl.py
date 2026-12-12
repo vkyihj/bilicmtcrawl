@@ -27,7 +27,7 @@ from datetime import datetime
 from collections import Counter
 
 # ── 版本：单一真源（--version、JSON generator、git tag 均以此为准）──
-__version__ = '4.0.0'
+__version__ = '4.1.0'
 SCHEMA_VERSION = 1     # JSON 输出结构版本，字段增删时递增
 
 # --- tqdm 可选依赖（未安装时自动降级为无进度条）---
@@ -993,6 +993,84 @@ def fetch_root_comments(session: requests.Session, aid: int,
     return all_comments, total_count_hint, partial, truncated
 
 
+SORT_NAMES = {0: 'time', 1: 'hot', 2: 'reply'}
+
+
+def merge_root_comments(primary: list, secondary: list) -> tuple[list, int]:
+    """
+    按 rpid 合并两池一级评论：主池记录优先，重复项只把 is_top 置为或。
+    返回 (合并结果, 重叠条数)。
+    """
+    merged = list(primary)
+    index = {c['rpid']: c for c in merged}
+    overlap = 0
+    for c in secondary:
+        rpid = c.get('rpid')
+        if rpid in index:
+            overlap += 1
+            if c.get('is_top'):
+                index[rpid]['is_top'] = True
+            continue
+        merged.append(c)
+        index[rpid] = c
+    return merged, overlap
+
+
+def fetch_roots_with_union(session: requests.Session, aid: int,
+                           sort_type: int, nohot: int,
+                           checkpoint_file: str,
+                           union_checkpoint_file: str | None = None
+                           ) -> tuple[list, int, bool, bool, dict]:
+    """
+    拉取一级评论；union_checkpoint_file 非空且主池撞接口上限时，
+    再按热度（sort=1）拉一池，按 rpid 合并去重，突破单排序 5020 上限。
+    仅在主池为时间排序（sort=0）时补池；主池网络失败（partial）不补池。
+    返回 (评论, 计数提示, partial, truncated, union_info)。
+    """
+    roots, hint, partial, truncated = fetch_root_comments(
+        session, aid, sort_type, nohot, checkpoint_file)
+    info = {
+        'applied': False,
+        'pools': [{'sort': SORT_NAMES.get(sort_type, str(sort_type)),
+                   'fetched': len(roots), 'truncated': truncated}],
+        'overlap': 0,
+        'merged': len(roots),
+    }
+
+    if not union_checkpoint_file:
+        return roots, hint, partial, truncated, info
+    if partial:
+        info['skipped'] = 'primary_partial'
+        return roots, hint, partial, truncated, info
+    if not truncated:
+        info['skipped'] = 'primary_not_truncated'
+        cprint(Ansi.dim, "  ℹ️ 主池未撞接口上限，跳过热度补池")
+        return roots, hint, partial, truncated, info
+    if sort_type != 0:
+        info['skipped'] = 'primary_not_time'
+        cprint(Ansi.yellow, "  ⚠ 并集补池仅在时间排序主池下生效，本次跳过")
+        return roots, hint, partial, truncated, info
+
+    cprint(Ansi.blue, "\n📥 并集补池：按热度再拉一遍...")
+    hot_roots, hot_hint, hot_partial, hot_truncated = fetch_root_comments(
+        session, aid, 1, 0, union_checkpoint_file)
+    merged, overlap = merge_root_comments(roots, hot_roots)
+    info.update({
+        'applied': True,
+        'overlap': overlap,
+        'merged': len(merged),
+        'hot_partial': hot_partial,
+        'pools': info['pools'] + [{'sort': 'hot', 'fetched': len(hot_roots),
+                                   'truncated': hot_truncated}],
+    })
+    if hot_hint > hint:
+        hint = hot_hint
+    cprint(Ansi.green,
+           f"  ✅ 并集完成：主池 {len(roots)} + 热度池 {len(hot_roots)}"
+           f"（重叠 {overlap}）→ 合计 {len(merged)} 条")
+    return merged, hint, partial, truncated, info
+
+
 # ============================================================
 # 楼中楼拉取
 # ============================================================
@@ -1387,7 +1465,8 @@ def _output_sort_key(c: dict, sort_tag: str) -> tuple:
 
 def output_mode1_mode2(all_comments: list, video_info: dict, bvid: str,
                        sort_label: str, output_dir: str, sort_tag: str = 'time',
-                       output_tag: str | None = None):
+                       output_tag: str | None = None,
+                       union_info: dict | None = None):
     """
     输出模式1/模式2的爬取结果，并打印汇总。
     sort_tag 为抓取排序（决定文件名标签），output_tag 为输出排序（缺省跟随抓取）；
@@ -1403,9 +1482,10 @@ def output_mode1_mode2(all_comments: list, video_info: dict, bvid: str,
     uc = Counter((c['uid'] or c['uname']) for c in all_comments)
 
     tag = sort_tag or 'time'
+    file_tag = 'union' if (union_info and union_info.get('applied')) else tag
     ts = _now_ts_tag()
-    json_path = os.path.join(output_dir, f'comments_{bvid}_{tag}_{ts}.json')
-    txt_path = os.path.join(output_dir, f'comments_{bvid}_{tag}_{ts}.txt')
+    json_path = os.path.join(output_dir, f'comments_{bvid}_{file_tag}_{ts}.json')
+    txt_path = os.path.join(output_dir, f'comments_{bvid}_{file_tag}_{ts}.txt')
 
     pic_comments = sum(1 for c in all_comments if c.get('pic_urls'))
     pic_total = sum(len(c.get('pic_urls', [])) for c in all_comments)
@@ -1426,6 +1506,8 @@ def output_mode1_mode2(all_comments: list, video_info: dict, bvid: str,
         },
         'comments': all_comments,
     }
+    if union_info:
+        result['union'] = union_info
     with open(json_path, 'w', encoding='utf-8') as f:
         json.dump(result, f, ensure_ascii=False, indent=2)
 
@@ -1435,6 +1517,10 @@ def output_mode1_mode2(all_comments: list, video_info: dict, bvid: str,
                 f"  总{len(all_comments)}条 "
                 f"(一级{root_count} + 楼中楼{sub_count})  用户{len(uc)}人  置顶{top_count}条\n")
         f.write(f"含图评论: {pic_comments}条  图片总数: {pic_total}张\n")
+        if union_info and union_info.get('applied'):
+            _pools = ' + '.join(f"{p['sort']} {p['fetched']}" for p in union_info['pools'])
+            f.write(f"并集补池: {_pools}（重叠 {union_info.get('overlap', 0)}）"
+                    f"  一级合并后 {union_info.get('merged', 0)} 条\n")
         f.write("=" * 70 + "\n\n")
         for c in all_comments:
             tag_c = '[楼中楼]' if c['root'] != 0 else '[一级]'
@@ -1846,6 +1932,8 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument('--sort-by', choices=['time', 'hot', 'reply'], default=None,
                         help='输出排序（模式 1/2）：time/hot/reply；'
                              '默认跟随抓取排序。可用于时间排序抓取后按热度/回复数输出')
+    parser.add_argument('--union', action='store_true',
+                        help='模式 1/2：时间排序撞 5020 上限时，再按热度补池并按 rpid 合并去重')
     parser.add_argument('--version', action='version',
                         version=f'%(prog)s {__version__} (schema {SCHEMA_VERSION})',
                         help='显示版本与输出 schema 后退出')
@@ -1871,6 +1959,8 @@ def main():
 
     if args.sort_by and mode == 3:
         cprint(Ansi.yellow, "  ⚠ --sort-by 只作用于模式 1/2，模式 3 已忽略")
+    if args.union and mode == 3:
+        cprint(Ansi.yellow, "  ⚠ --union 只作用于模式 1/2，模式 3 已忽略")
 
     cookie_str = input_cookie_interactive()
     if not cookie_str:
@@ -1882,6 +1972,10 @@ def main():
     sort_type, nohot, sort_label, sort_tag = 0, 1, SORT_OPTIONS['1']['label'], SORT_OPTIONS['1']['tag']
     if mode in (1, 2):
         sort_type, nohot, sort_label, sort_tag = select_sort()
+
+    union_enabled = bool(args.union) and mode in (1, 2)
+    if union_enabled:
+        cprint(Ansi.cyan, "  🧩 并集补池: 开启（主池撞 5020 上限时补抓热度池）")
 
     output_sort_tag = args.sort_by if mode in (1, 2) else None
     if output_sort_tag:
@@ -1957,10 +2051,12 @@ def main():
 
         ckpt_root = os.path.join(output_dir, f'checkpoint_{bvid}_root_{sort_type}.json')
         ckpt_reply = os.path.join(output_dir, f'checkpoint_{bvid}_replies_{sort_type}.json')
+        ckpt_hot = os.path.join(output_dir, f'checkpoint_{bvid}_root_1.json')
 
         cprint(Ansi.blue, "\n📥 阶段A：拉取一级评论...")
-        root_comments, total_count, root_partial, root_truncated = fetch_root_comments(
-            session, aid, sort_type, nohot, ckpt_root)
+        root_comments, total_count, root_partial, root_truncated, union_info = fetch_roots_with_union(
+            session, aid, sort_type, nohot, ckpt_root,
+            ckpt_hot if union_enabled else None)
         if root_partial:
             # 残缺数据不再当作完整结果输出，检查点保留以便续爬
             cprint(Ansi.red,
@@ -1970,17 +2066,25 @@ def main():
                    "若提示已达本地 MAX_PAGES 上限，请先调大该常量")
             sys.exit(1)
         if root_truncated:
+            _primary_n = union_info['pools'][0]['fetched']
             append_info_md_note(output_dir,
-                                f"⚠ 一级评论被接口翻页上限截断：该接口最多返回前 "
+                                f"⚠ 一级评论主池被接口翻页上限截断：单池最多返回前 "
                                 f"{API_MAX_ROOT_COMMENTS} 条（offset ≤ {API_MAX_OFFSET}），"
-                                f"本次已获取 {len(root_comments)} 条，更早的一级评论无法获取。")
+                                f"主池已获取 {_primary_n} 条，更早的一级评论单靠该池无法获取。")
+        if union_info.get('applied'):
+            _pools = ' + '.join(f"{p['sort']} {p['fetched']}" for p in union_info['pools'])
+            append_info_md_note(output_dir,
+                                f"ℹ 一级评论已启用并集补池：{_pools}"
+                                f"（重叠 {union_info['overlap']}）→ 合并后 "
+                                f"{union_info['merged']} 条；仍未覆盖全部一级评论。")
         if not root_comments:
             cprint(Ansi.red, "❌ 未获取到任何一级评论")
             sys.exit(1)
+        _root_label = '一级评论（含并集补池）' if union_info.get('applied') else '一级评论'
         if total_count > 0:
-            cprint(Ansi.green, f"✅ 一级评论: {len(root_comments)} 条（接口报告约 {total_count} 条）")
+            cprint(Ansi.green, f"✅ {_root_label}: {len(root_comments)} 条（接口报告约 {total_count} 条）")
         else:
-            cprint(Ansi.green, f"✅ 一级评论: {len(root_comments)} 条")
+            cprint(Ansi.green, f"✅ {_root_label}: {len(root_comments)} 条")
         # root 检查点在阶段B 结束后统一清理
 
         has_replies = any(c['rcount'] > 0 for c in root_comments)
@@ -2034,9 +2138,11 @@ def main():
                 + ", ".join(str(x) for x in truncated_rpids))
 
         output_mode1_mode2(all_comments, video_info, bvid, sort_label, output_dir,
-                           sort_tag, output_tag=output_sort_tag)
+                           sort_tag, output_tag=output_sort_tag, union_info=union_info)
         remove_checkpoint(ckpt_reply)
         remove_checkpoint(ckpt_root)
+        if union_info.get('applied'):
+            remove_checkpoint(ckpt_hot)
 
     elif mode == 2:
         # ═══ 模式2：仅一级评论 ═══
@@ -2045,9 +2151,11 @@ def main():
         print(f"{'='*45}")
 
         ckpt_root = os.path.join(output_dir, f'checkpoint_{bvid}_rootonly_{sort_type}.json')
+        ckpt_hot = os.path.join(output_dir, f'checkpoint_{bvid}_rootonly_1.json')
         cprint(Ansi.blue, "\n📥 拉取一级评论...")
-        root_comments, total_count, root_partial, root_truncated = fetch_root_comments(
-            session, aid, sort_type, nohot, ckpt_root)
+        root_comments, total_count, root_partial, root_truncated, union_info = fetch_roots_with_union(
+            session, aid, sort_type, nohot, ckpt_root,
+            ckpt_hot if union_enabled else None)
         if root_partial:
             # 残缺数据不再当作完整结果输出，检查点保留以便续爬
             cprint(Ansi.red,
@@ -2057,20 +2165,30 @@ def main():
                    "若提示已达本地 MAX_PAGES 上限，请先调大该常量")
             sys.exit(1)
         if root_truncated:
+            _primary_n = union_info['pools'][0]['fetched']
             append_info_md_note(output_dir,
-                                f"⚠ 一级评论被接口翻页上限截断：该接口最多返回前 "
+                                f"⚠ 一级评论主池被接口翻页上限截断：单池最多返回前 "
                                 f"{API_MAX_ROOT_COMMENTS} 条（offset ≤ {API_MAX_OFFSET}），"
-                                f"本次已获取 {len(root_comments)} 条，更早的一级评论无法获取。")
+                                f"主池已获取 {_primary_n} 条，更早的一级评论单靠该池无法获取。")
+        if union_info.get('applied'):
+            _pools = ' + '.join(f"{p['sort']} {p['fetched']}" for p in union_info['pools'])
+            append_info_md_note(output_dir,
+                                f"ℹ 一级评论已启用并集补池：{_pools}"
+                                f"（重叠 {union_info['overlap']}）→ 合并后 "
+                                f"{union_info['merged']} 条；仍未覆盖全部一级评论。")
         if not root_comments:
             cprint(Ansi.red, "❌ 未获取到任何一级评论")
             sys.exit(1)
+        _root_label = '一级评论（含并集补池）' if union_info.get('applied') else '一级评论'
         if total_count > 0:
-            cprint(Ansi.green, f"✅ 一级评论: {len(root_comments)} 条（接口报告约 {total_count} 条）")
+            cprint(Ansi.green, f"✅ {_root_label}: {len(root_comments)} 条（接口报告约 {total_count} 条）")
         else:
-            cprint(Ansi.green, f"✅ 一级评论: {len(root_comments)} 条")
+            cprint(Ansi.green, f"✅ {_root_label}: {len(root_comments)} 条")
         output_mode1_mode2(root_comments, video_info, bvid, sort_label, output_dir,
-                           sort_tag, output_tag=output_sort_tag)
+                           sort_tag, output_tag=output_sort_tag, union_info=union_info)
         remove_checkpoint(ckpt_root)
+        if union_info.get('applied'):
+            remove_checkpoint(ckpt_hot)
 
     elif mode == 3:
         # ═══ 模式3：指定楼层 ═══

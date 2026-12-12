@@ -511,6 +511,22 @@ class TestOutputFiles(unittest.TestCase):
         self.assertEqual([c['rpid'] for c in data['comments']], [2, 1])
         self.assertEqual(data['sort'], {'crawl': 'time', 'output': 'hot'})
 
+    def test_union_tag_and_json_block(self):
+        info = {'applied': True, 'overlap': 1, 'merged': 3,
+                'pools': [{'sort': 'time', 'fetched': 2, 'truncated': True},
+                          {'sort': 'hot', 'fetched': 2, 'truncated': True}]}
+        with mock.patch.object(m, '_now_ts_tag', return_value='20260101_000000'), \
+                redirect_stdout(io.StringIO()):
+            m.output_mode1_mode2(list(self.comments), {'title': 'T'}, 'BV1',
+                                 '按时间', self.dir, 'time', union_info=info)
+        path = os.path.join(self.dir, 'comments_BV1_union_20260101_000000.json')
+        self.assertTrue(os.path.exists(path))
+        with open(path, encoding='utf-8') as f:
+            data = json.load(f)
+        self.assertEqual(data['union'], info)
+        with open(path.replace('.json', '.txt'), encoding='utf-8') as f:
+            self.assertIn('并集补池', f.read())
+
     def test_output_order_follows_reply_sort(self):
         comments = [
             {'rpid': 1, 'root': 0, 'uname': 'A', 'uid': '1', 'level': 0,
@@ -529,6 +545,53 @@ class TestOutputFiles(unittest.TestCase):
             data = json.load(f)
         # rcount 倒序
         self.assertEqual([c['rpid'] for c in data['comments']], [2, 1])
+
+
+class TestUnionMerge(unittest.TestCase):
+    """并集合并：按 rpid 去重，is_top 取或。"""
+
+    def test_merge_dedupes_and_keeps_top(self):
+        primary = [{'rpid': 1, 'is_top': False}, {'rpid': 2, 'is_top': False}]
+        secondary = [{'rpid': 1, 'is_top': True}, {'rpid': 3, 'is_top': False}]
+        merged, overlap = m.merge_root_comments(primary, secondary)
+        self.assertEqual([c['rpid'] for c in merged], [1, 2, 3])
+        self.assertEqual(overlap, 1)
+        self.assertTrue(merged[0]['is_top'])
+
+
+class TestUnionFetch(unittest.TestCase):
+    """fetch_roots_with_union：仅在主池撞上限且为时间排序时补热度池。"""
+
+    def _call(self, side_effect, union_ckpt='ckpt_hot.json'):
+        with mock.patch.object(m, 'fetch_root_comments', side_effect=side_effect), \
+                redirect_stdout(io.StringIO()):
+            return m.fetch_roots_with_union(None, 1, 0, 1, 'ckpt_time.json', union_ckpt)
+
+    def test_skips_when_not_truncated(self):
+        roots, _, partial, truncated, info = self._call(
+            [([{'rpid': 1, 'is_top': False}], 10, False, False)])
+        self.assertFalse(info['applied'])
+        self.assertEqual(info['skipped'], 'primary_not_truncated')
+        self.assertEqual(len(roots), 1)
+
+    def test_skips_on_primary_partial(self):
+        _, _, partial, _, info = self._call(
+            [([{'rpid': 1, 'is_top': False}], 6000, True, True)])
+        self.assertTrue(partial)
+        self.assertEqual(info['skipped'], 'primary_partial')
+        self.assertFalse(info['applied'])
+
+    def test_merges_hot_pool_when_truncated(self):
+        time_roots = [{'rpid': i, 'is_top': False} for i in range(1, 5011)]
+        hot_roots = [{'rpid': i, 'is_top': False} for i in range(4800, 7001)]
+        roots, hint, partial, truncated, info = self._call(
+            [(time_roots, 7000, False, True), (hot_roots, 7000, False, True)])
+        self.assertTrue(info['applied'])
+        self.assertEqual(len(roots), 7000)
+        self.assertEqual(info['overlap'], 211)
+        self.assertEqual(info['merged'], 7000)
+        self.assertEqual(len(info['pools']), 2)
+        self.assertEqual(hint, 7000)
 
 
 class TestSubReplyTruncation(unittest.TestCase):

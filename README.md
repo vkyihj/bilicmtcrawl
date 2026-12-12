@@ -21,11 +21,11 @@
 
 ## 版本与兼容性
 
-当前版本 **`4.0.0`**，输出 schema **`1`**：
+当前版本 **`4.1.0`**，输出 schema **`1`**：
 
 ```bash
 python bilicmtcrawl.py --version
-# bilicmtcrawl.py 4.0.0 (schema 1)
+# bilicmtcrawl.py 4.1.0 (schema 1)
 ```
 
 版本规则遵循语义化版本（SemVer）：
@@ -62,6 +62,7 @@ BILI_OUT=./data python bilicmtcrawl.py            # 或用环境变量
 python bilicmtcrawl.py --help                     # 查看参数说明
 python bilicmtcrawl.py --version                  # 查看版本与输出 schema
 python bilicmtcrawl.py --sort-by hot              # 按时间抓取，按热度输出（模式 1/2）
+python bilicmtcrawl.py --union                    # 时间池撞 5020 上限时补热度池并合并
 ```
 
 ## 测试
@@ -111,6 +112,15 @@ python -m unittest discover -s tests -v
 >
 > 抓取与输出可分离：`--sort-by hot|reply|time` 让时间排序抓取的结果按热度/回复数输出，文件名仍使用抓取排序标签（便于区分数据来源）。
 
+### 并集补池（`--union`）
+
+B 站单种排序最多翻到 5020 条一级评论。`--union` 让脚本在**时间排序主池撞到上限时**，自动再按热度拉一池，按 `rpid` 合并去重：
+
+- 仅模式 1/2；仅主池为时间排序；仅撞上限时触发（未撞上限不会多发请求）
+- 主池网络失败时保持原语义：中止、不输出、保留检查点，不补池
+- 输出文件名标签为 `union`；JSON 顶层新增 `union`（每池条数、重叠数、合并后条数）
+- 成本：补池最多再发 251 个请求，耗时接近翻倍；热度池同样受 5020 上限约束，合并后仍不等于完整
+
 ## Cookie
 
 两种方式任选：
@@ -136,7 +146,7 @@ python -m unittest discover -s tests -v
 ```
 
 - `view.md` 每次运行覆盖为最新快照；评论文件带时间戳、互不覆盖；检查点按排序固定命名、随进度更新，任务成功后删除
-- JSON 为完整结构化数据，TXT 为可读文本；JSON 顶层 `sort` 记录抓取/输出排序（`crawl` / `output`），TXT 头部同时标注两者
+- JSON 为完整结构化数据，TXT 为可读文本；JSON 顶层 `sort` 记录抓取/输出排序（`crawl` / `output`），TXT 头部同时标注两者；`--union` 时另含 `union` 块
 - 评论正文配图：JSON 保留完整图片对象，TXT 在正文后追加 `🖼 图片链接`（仅 URL）
 - 置顶评论：JSON 中 `is_top` 为 `true`；TXT 行首以 `[置顶][一级]` 标记；TXT 头部与终端汇总均含置顶条数
 - 模式 3 的 JSON 中，`replies_flat` 为扁平列表（不含 `children` 字段），`reply_tree` 为树结构
@@ -266,6 +276,13 @@ JSON 结构（模式 1/2）：
 | 输出目录 | 脚本所在目录的 `out/` 下按视频标题自动命名，view 完整信息存为 `view.md` |
 | 输出根目录 | `--out DIR` > `BILI_OUT` > 脚本目录/out（相对路径按 cwd 解析） |
 | 输出排序 | `--sort-by time/hot/reply`（模式 1/2）；默认跟随抓取排序，文件名仍用抓取标签 |
+| 并集补池 | `--union`（模式 1/2）：时间主池撞 5020 才补热度池，按 `rpid` 合并；文件名标签 `union` |
 
+
+## 开发与自动化
+
+- 贡献与自动化约定见 [`AGENTS.md`](AGENTS.md)：硬性约束、发版清单、代码地图、关键不变量、测试写法
+- 提交边界：只有用户明确指令后才提交；不得擅自提交或 push
+- 测试：`python -m unittest discover -s tests`（离线；不联网、不读 Cookie、不写入 `out/`）
 
 请合理使用本脚本，尊重 B 站用户内容及平台规则，设置合理的爬取间隔，避免对服务器造成不必要的压力。
