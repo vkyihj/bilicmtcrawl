@@ -527,6 +527,29 @@ class TestOutputFiles(unittest.TestCase):
         with open(path.replace('.json', '.txt'), encoding='utf-8') as f:
             self.assertIn('并集补池', f.read())
 
+    def test_no_union_block_without_union(self):
+        with mock.patch.object(m, '_now_ts_tag', return_value='20260101_000001'), \
+                redirect_stdout(io.StringIO()):
+            m.output_mode1_mode2(list(self.comments), {'title': 'T'}, 'BV1',
+                                 '按时间', self.dir, 'time')
+        path = os.path.join(self.dir, 'comments_BV1_time_20260101_000001.json')
+        with open(path, encoding='utf-8') as f:
+            self.assertNotIn('union', json.load(f))
+
+    def test_union_block_present_when_skipped(self):
+        info = {'applied': False, 'overlap': 0, 'merged': 1,
+                'skipped': 'primary_not_truncated',
+                'pools': [{'sort': 'time', 'fetched': 1, 'truncated': False}]}
+        with mock.patch.object(m, '_now_ts_tag', return_value='20260101_000002'), \
+                redirect_stdout(io.StringIO()):
+            m.output_mode1_mode2(list(self.comments), {'title': 'T'}, 'BV1',
+                                 '按时间', self.dir, 'time', union_info=info)
+        path = os.path.join(self.dir, 'comments_BV1_time_20260101_000002.json')
+        with open(path, encoding='utf-8') as f:
+            data = json.load(f)
+        self.assertFalse(data['union']['applied'])
+        self.assertEqual(data['union']['skipped'], 'primary_not_truncated')
+
     def test_output_order_follows_reply_sort(self):
         comments = [
             {'rpid': 1, 'root': 0, 'uname': 'A', 'uid': '1', 'level': 0,

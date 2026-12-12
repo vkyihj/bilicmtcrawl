@@ -139,7 +139,7 @@ B 站单种排序最多翻到 5020 条一级评论。`--union` 让脚本在**时
 ```
 ./out/<视频标题>/
 ├── view.md                                        # view 完整信息（概览表格 + 完整原始JSON）
-├── comments_{BVID}_{time|hot|reply}_{时间戳}.json / .txt  # 模式 1/2（排序短标签）
+├── comments_{BVID}_{time|hot|reply|union}_{时间戳}.json / .txt  # 模式 1/2（排序短标签）
 ├── replies_{BVID}_root{rpid}_{tree|flat}_{时间戳}.json / .txt  # 模式 3
 ├── checkpoint_*.json                              # 断点续传，成功后自动删除
 └── checkpoint_*_replies_*.json.jsonl              # 楼中楼增量日志，随检查点一并清理

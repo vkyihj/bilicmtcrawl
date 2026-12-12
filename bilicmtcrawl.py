@@ -2138,7 +2138,8 @@ def main():
                 + ", ".join(str(x) for x in truncated_rpids))
 
         output_mode1_mode2(all_comments, video_info, bvid, sort_label, output_dir,
-                           sort_tag, output_tag=output_sort_tag, union_info=union_info)
+                           sort_tag, output_tag=output_sort_tag,
+                           union_info=union_info if union_enabled else None)
         remove_checkpoint(ckpt_reply)
         remove_checkpoint(ckpt_root)
         if union_info.get('applied'):
@@ -2185,7 +2186,8 @@ def main():
         else:
             cprint(Ansi.green, f"✅ {_root_label}: {len(root_comments)} 条")
         output_mode1_mode2(root_comments, video_info, bvid, sort_label, output_dir,
-                           sort_tag, output_tag=output_sort_tag, union_info=union_info)
+                           sort_tag, output_tag=output_sort_tag,
+                           union_info=union_info if union_enabled else None)
         remove_checkpoint(ckpt_root)
         if union_info.get('applied'):
             remove_checkpoint(ckpt_hot)
