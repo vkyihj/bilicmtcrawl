@@ -1161,16 +1161,18 @@ def _reply_journal_path(checkpoint_file: str) -> str:
 
 
 def _append_reply_journal(checkpoint_file: str, root_rpid: int, replies: list,
-                          truncated: bool = False):
+                          truncated: bool = False, partial: bool = False):
     """
-    追加写入一个楼层的楼中楼结果，并记录该层是否撞上限截断。
+    追加写入一个楼层的楼中楼结果，记录该层是否撞上限截断、是否只抓到一半。
+    partial=True 的楼层不会被视为已完成，下次运行会重取。
     逐楼层 append 的成本是 O(1)，替代原先每 5 项把全部楼中楼重写一遍的 O(n²) 写法。
     单行写入被中断最多损坏最后一行，读取时跳过。
     """
     try:
         with open(_reply_journal_path(checkpoint_file), 'a', encoding='utf-8') as f:
             f.write(json.dumps({'rpid': root_rpid, 'replies': replies,
-                                'truncated': bool(truncated)},
+                                'truncated': bool(truncated),
+                                'partial': bool(partial)},
                                ensure_ascii=False) + '\n')
             f.flush()
             os.fsync(f.fileno())
@@ -1178,35 +1180,42 @@ def _append_reply_journal(checkpoint_file: str, root_rpid: int, replies: list,
         cprint(Ansi.yellow, f"  ⚠ 楼中楼检查点追加失败: {e}")
 
 
-def _load_reply_journal(checkpoint_file: str) -> tuple[set, list, set]:
+def _load_reply_journal(checkpoint_file: str) -> tuple[set, list, set, set]:
     """
     读取楼中楼增量检查点。
-    返回 (已完成 root_rpid 集合, 楼中楼列表, 截断楼层集合)；旧文件无 truncated 字段按未截断处理。
+    返回 (已完成, 楼中楼列表, 截断楼层, 未完成楼层)。
+    同一楼层多条记录以最后一条为准；旧文件无 partial 字段按已完成处理。
     """
-    done, replies, truncated = set(), [], set()
+    records = {}
     path = _reply_journal_path(checkpoint_file)
-    if not os.path.exists(path):
-        return done, replies, truncated
-    try:
-        with open(path, 'r', encoding='utf-8') as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    rec = json.loads(line)
-                except Exception:
-                    continue          # 跳过被中断写坏的最后一行
-                rp = rec.get('rpid')
-                if rp is None:
-                    continue
-                done.add(rp)
-                replies.extend(rec.get('replies') or [])
-                if rec.get('truncated'):
-                    truncated.add(rp)
-    except Exception as e:
-        cprint(Ansi.yellow, f"  ⚠ 楼中楼检查点读取失败: {e}")
-    return done, replies, truncated
+    if os.path.exists(path):
+        try:
+            with open(path, 'r', encoding='utf-8') as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except Exception:
+                        continue      # 跳过被中断写坏的最后一行
+                    rp = rec.get('rpid')
+                    if rp is None:
+                        continue
+                    records[rp] = rec    # 后写覆盖先写（重试结果优先）
+        except Exception as e:
+            cprint(Ansi.yellow, f"  ⚠ 楼中楼检查点读取失败: {e}")
+
+    done, replies, truncated, partial = set(), [], set(), set()
+    for rp, rec in records.items():
+        if rec.get('partial'):
+            partial.add(rp)
+        else:
+            done.add(rp)
+        if rec.get('truncated'):
+            truncated.add(rp)
+        replies.extend(rec.get('replies') or [])
+    return done, replies, truncated, partial
 
 
 def fetch_all_replies(session: requests.Session, aid: int,
@@ -1221,7 +1230,7 @@ def fetch_all_replies(session: requests.Session, aid: int,
     already_checked_rpids = set()
 
     # 优先读 JSONL 增量检查点，同时兼容旧版整文件 JSON 检查点
-    done_rpids, saved, _truncated = _load_reply_journal(checkpoint_file)
+    done_rpids, saved, _truncated, _partial = _load_reply_journal(checkpoint_file)
     truncated_rpids = sorted(_truncated)      # 续传恢复的截断楼层
     ckpt = load_checkpoint(checkpoint_file)
     if ckpt:
@@ -1234,7 +1243,9 @@ def fetch_all_replies(session: requests.Session, aid: int,
                 continue
             all_data.append(sr)
             existing.add(sr['rpid'])
-            already_checked_rpids.add(sr['root'])
+            # 只有已完成楼层的旧数据才免重取；partial 楼层必须重试
+            if sr['root'] in done_rpids:
+                already_checked_rpids.add(sr['root'])
         cprint(Ansi.cyan, f"  📂 楼中楼阶段恢复：已完成 {len(done_rpids)} 条一级评论")
 
     candidates = []
@@ -1245,6 +1256,10 @@ def fetch_all_replies(session: requests.Session, aid: int,
     if not candidates:
         cprint(Ansi.green, "  ✅ 所有楼中楼已完成或无需拉取")
         return all_data, [], truncated_rpids
+
+    # 重取 partial 楼层前先丢弃其旧数据，避免陈旧/重复
+    _cand_rpids = {c['rpid'] for c in candidates}
+    all_data = [c for c in all_data if c.get('root') not in _cand_rpids]
 
     total = len(candidates)
     cprint(Ansi.blue, f"  🔍 {total} 条一级评论有待拉楼中楼")
@@ -1273,7 +1288,8 @@ def fetch_all_replies(session: requests.Session, aid: int,
         for sr in sub_replies:
             all_data.append(sr)
 
-        done_rpids.add(rpid)
+        if not sub_partial:
+            done_rpids.add(rpid)              # 失败楼层保持未完成，下次续传重取
         already_checked_rpids.add(rpid)
 
         # 当前用户/条数并入 desc 且置于行尾：窄终端裁剪时先切它，ETA 不受影响
@@ -1285,10 +1301,58 @@ def fetch_all_replies(session: requests.Session, aid: int,
             f'🧵 楼中楼 {done}/{total} 剩{eta_txt} {desc}+{len(sub_replies)}')
 
         # 逐楼层追加写入（O(1)），替代原先每 5 项全量重写（O(n²) I/O）
-        _append_reply_journal(checkpoint_file, rpid, sub_replies, sub_truncated)
+        _append_reply_journal(checkpoint_file, rpid, sub_replies,
+                              sub_truncated, sub_partial)
 
     pbar.close()
     return all_data, failed_rpids, truncated_rpids
+
+
+def retry_failed_subreplies(session, aid: int, failed_rpids: list,
+                            all_comments: list, truncated_rpids: list,
+                            root_comments: list, checkpoint_file: str | None = None,
+                            ask=None) -> tuple[list, list, list]:
+    """
+    交互式重试拉取失败的楼中楼。
+    重试成功的楼层整体替换原有数据；重试撞上限的 rpid 追加进 truncated_rpids。
+    返回 (all_comments, failed_rpids, truncated_rpids)。
+    ask 默认 timed_input，测试时可注入。
+    """
+    ask = ask or timed_input
+    while failed_rpids:
+        cprint(Ansi.yellow,
+               f"\n  ⚠ 以下 {len(failed_rpids)} 个楼层的楼中楼数据可能不完整：")
+        for rp in failed_rpids:
+            name = next((c['uname'] for c in root_comments if c['rpid'] == rp), '?')
+            print(f"     rpid={rp}  ({name})")
+        print(f"\n  {Ansi.dim('可能原因：网络波动或B站临时限流，建议稍后重试')}")
+        try:
+            retry = ask(f"  {Ansi.bold('是否重新爬取这些楼层？[y/n]')}: ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            break
+        if retry != 'y':
+            break
+        new_failed = []
+        for rp in failed_rpids:
+            print(f"  🔄 重试 rpid={rp}...", end=' ')
+            sub_replies, sub_partial, sub_truncated = fetch_replies_for_root(session, aid, rp)
+            if sub_truncated and rp not in truncated_rpids:
+                truncated_rpids.append(rp)
+            # 先移除该楼层已有的楼中楼数据
+            all_comments = [c for c in all_comments if c['root'] != rp]
+            for sr in sub_replies:
+                all_comments.append(sr)
+            if checkpoint_file:
+                _append_reply_journal(checkpoint_file, rp, sub_replies,
+                                      sub_truncated, sub_partial)
+            if sub_partial:
+                new_failed.append(rp)
+                print(f"+{len(sub_replies)}条 ⚠再次失败")
+            else:
+                print(f"+{len(sub_replies)}条 ✅")
+        failed_rpids = new_failed
+    return all_comments, failed_rpids, truncated_rpids
 
 
 # ============================================================
@@ -2147,36 +2211,9 @@ def main():
             # 检查点在输出成功后清理，避免重试/写文件被中断时丢失楼中楼成果
 
             # ── 处理拉取失败的楼层 ──
-            while failed_rpids:
-                cprint(Ansi.yellow,
-                       f"\n  ⚠ 以下 {len(failed_rpids)} 个楼层的楼中楼数据可能不完整：")
-                for rp in failed_rpids:
-                    name = next((c['uname'] for c in root_comments if c['rpid'] == rp), '?')
-                    print(f"     rpid={rp}  ({name})")
-                print(f"\n  {Ansi.dim('可能原因：网络波动或B站临时限流，建议稍后重试')}")
-                try:
-                    retry = timed_input(f"  {Ansi.bold('是否重新爬取这些楼层？[y/n]')}: ").strip().lower()
-                except (EOFError, KeyboardInterrupt):
-                    print()
-                    break
-                if retry != 'y':
-                    break
-                new_failed = []
-                for rp in failed_rpids:
-                    print(f"  🔄 重试 rpid={rp}...", end=' ')
-                    sub_replies, sub_partial, sub_truncated = fetch_replies_for_root(session, aid, rp)
-                    if sub_truncated and rp not in truncated_rpids:
-                        truncated_rpids.append(rp)
-                    # 先移除该楼层已有的楼中楼数据
-                    all_comments = [c for c in all_comments if c['root'] != rp]
-                    for sr in sub_replies:
-                        all_comments.append(sr)
-                    if sub_partial:
-                        new_failed.append(rp)
-                        print(f"+{len(sub_replies)}条 ⚠再次失败")
-                    else:
-                        print(f"+{len(sub_replies)}条 ✅")
-                failed_rpids = new_failed
+            all_comments, failed_rpids, truncated_rpids = retry_failed_subreplies(
+                session, aid, failed_rpids, all_comments, truncated_rpids,
+                root_comments, checkpoint_file=ckpt_reply)
         else:
             cprint(Ansi.dim, "\nℹ️  所有一级评论均无楼中楼")
             all_comments = list(root_comments)

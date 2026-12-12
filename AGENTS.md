@@ -65,6 +65,7 @@ python bilicmtcrawl.py --out /tmp/bili_data  # 真实抓取（需要 Cookie，�
 | 抓取 | `_extract_top_items` / `fetch_root_comments` / `fetch_replies_for_root` / `fetch_all_replies` | 一级评论、置顶、楼中楼 |
 | 并集 | `merge_root_comments` / `fetch_roots_with_union` | 时间主池撞上限后补热度池，按 `rpid` 合并 |
 | 展示 | `build_reply_tree` / `print_tree` / `*_to_text_lines` | 树形 / 平铺 |
+| 重试 | `retry_failed_subreplies` | 失败楼层交互式重试、替换旧数据、追加重试撞上限的 rpid |
 | 收尾 | `record_truncation_notes` / `finalize_mode1` / `finalize_mode3` | 截断备注、输出后清理检查点 |
 | 输出 | `_output_sort_key` / `output_mode1_mode2` / `output_mode3` | 排序、JSON/TXT、统计 |
 | 交互 | `select_*` / `input_*` / `show_summary_and_confirm` | 菜单与确认 |
@@ -81,6 +82,8 @@ python bilicmtcrawl.py --out /tmp/bili_data  # 真实抓取（需要 Cookie，�
 - **抓取排序 ≠ 输出排序**：文件名用抓取标签（`time/hot/reply`），输出顺序由 `output_tag` 决定；
   JSON `sort.crawl` / `sort.output` 记录两者。
 - **输出根目录优先级**：`--out` > `BILI_OUT` > 脚本目录 `out/`；相对路径按 cwd 解析。
+- **楼中楼续传**：journal 的 `partial` 记录不视为已完成；续传会重取该层并替换旧数据，
+  重试结果也回写 journal（同一 rpid 后写覆盖先写）。
 - **并集补池**：只在 `--union`、主池为时间排序、主池 `truncated` 且非 `partial` 时触发；
   合并按 `rpid`，重复项保留主池记录、`is_top` 取或；补池自身失败只记录 `hot_partial`，不改变主池语义。
 

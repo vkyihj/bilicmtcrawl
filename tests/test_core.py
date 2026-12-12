@@ -354,19 +354,37 @@ class TestReplyJournal(unittest.TestCase):
     def test_append_and_load_two_floors(self):
         m._append_reply_journal(self.cp, 111, [{'rpid': 1}])
         m._append_reply_journal(self.cp, 222, [{'rpid': 2}])
-        done, replies, truncated = m._load_reply_journal(self.cp)
+        done, replies, truncated, partial = m._load_reply_journal(self.cp)
         self.assertEqual(done, {111, 222})
         self.assertEqual([r['rpid'] for r in replies], [1, 2])
         self.assertEqual(truncated, set())
+        self.assertEqual(partial, set())
+
+    def test_partial_floor_is_not_done(self):
+        m._append_reply_journal(self.cp, 111, [{'rpid': 1}], partial=True)
+        m._append_reply_journal(self.cp, 222, [{'rpid': 2}])
+        done, replies, truncated, partial = m._load_reply_journal(self.cp)
+        self.assertEqual(done, {222})
+        self.assertEqual(partial, {111})
+        self.assertEqual([r['rpid'] for r in replies], [1, 2])
+
+    def test_later_complete_record_overrides_partial(self):
+        m._append_reply_journal(self.cp, 111, [{'rpid': 1}], partial=True)
+        m._append_reply_journal(self.cp, 111, [{'rpid': 1}, {'rpid': 2}])
+        done, replies, truncated, partial = m._load_reply_journal(self.cp)
+        self.assertEqual(done, {111})
+        self.assertEqual(partial, set())
+        self.assertEqual([r['rpid'] for r in replies], [1, 2])
 
     def test_corrupted_last_line_is_skipped(self):
         m._append_reply_journal(self.cp, 111, [{'rpid': 1}])
         with open(m._reply_journal_path(self.cp), 'a', encoding='utf-8') as f:
             f.write('{broken\n')
-        done, replies, truncated = m._load_reply_journal(self.cp)
+        done, replies, truncated, partial = m._load_reply_journal(self.cp)
         self.assertEqual(done, {111})
         self.assertEqual(len(replies), 1)
         self.assertEqual(truncated, set())
+        self.assertEqual(partial, set())
 
 
 class TestInfoMd(unittest.TestCase):
@@ -709,6 +727,27 @@ class TestSubReplyTruncation(unittest.TestCase):
         self.assertFalse(partial)
         self.assertFalse(truncated)
 
+    def test_cross_page_duplicate_rpids_deduped(self):
+        """相邻页出现重复 rpid（翻页期间新回复插入）时只保留首次。"""
+        def fake_request(session, url, params, **kwargs):
+            pn = params['pn']
+            ids = range(1, 21) if pn == 1 else [19, 20, 21, 22, 23]
+            return {'code': 0, 'data': {'replies': [
+                {'rpid': i, 'root': 1, 'parent': 1,
+                 'member': {'uname': 'u', 'mid': 9,
+                            'level_info': {'current_level': 1}},
+                 'content': {'message': 'x'}, 'like': 0, 'ctime': 1}
+                for i in ids]}}
+
+        with mock.patch.object(m, 'request_wbi', side_effect=fake_request), \
+                mock.patch.object(m.time, 'sleep'), \
+                redirect_stdout(io.StringIO()):
+            replies, partial, truncated = m.fetch_replies_for_root(None, 1, 1)
+
+        self.assertEqual([r['rpid'] for r in replies], list(range(1, 24)))
+        self.assertFalse(partial)
+        self.assertFalse(truncated)
+
     def test_empty_first_page_is_not_truncated(self):
         """首页为空：正常结束，不误报 partial/truncated。"""
         with mock.patch.object(m, 'request_wbi',
@@ -763,6 +802,17 @@ class TestSubReplyRetry(unittest.TestCase):
         self.assertFalse(truncated)
         self.assertEqual(fetch.call_count, 1)
 
+    def test_eof_keeps_partial_without_crash(self):
+        first = [{'rpid': 1, 'root': 1}]
+        with mock.patch.object(m, 'fetch_replies_for_root',
+                               return_value=(first, True, False)), \
+                mock.patch.object(m, 'timed_input', side_effect=EOFError), \
+                redirect_stdout(io.StringIO()):
+            replies, partial, truncated = m.fetch_replies_with_retry(None, 1, 1)
+        self.assertEqual(replies, first)
+        self.assertTrue(partial)
+        self.assertFalse(truncated)
+
     def test_retry_truncated_is_not_swallowed(self):
         first = [{'rpid': 1, 'root': 1}]
         with mock.patch.object(m, 'fetch_replies_for_root',
@@ -795,6 +845,34 @@ class TestFetchAllReplies(unittest.TestCase):
 
     def tearDown(self):
         self._tmp.cleanup()
+
+    def test_partial_floor_refetched_and_replaced_on_resume(self):
+        roots = [{'rpid': 111, 'root': 0, 'uname': 'A', 'rcount': 2}]
+        bar = lambda it=None, **kw: _FakeTqdm(it)
+        old = {'rpid': 1, 'root': 111}
+        new = [{'rpid': 2, 'root': 111}, {'rpid': 3, 'root': 111}]
+
+        def run(fetch):
+            with mock.patch.object(m, 'fetch_replies_for_root', fetch), \
+                    mock.patch.object(m, 'tqdm', side_effect=bar), \
+                    redirect_stdout(io.StringIO()):
+                return m.fetch_all_replies(None, 1, roots, self.cp)
+
+        data, failed, truncated = run(mock.Mock(return_value=([old], True, False)))
+        self.assertEqual(failed, [111])
+
+        fetch2 = mock.Mock(return_value=(new, False, False))
+        data, failed, truncated = run(fetch2)
+        self.assertTrue(fetch2.called)        # partial 楼层必须重取
+        rpids = [c['rpid'] for c in data]
+        self.assertNotIn(1, rpids)            # 旧数据被替换
+        self.assertIn(2, rpids)
+        self.assertIn(3, rpids)
+        self.assertEqual(failed, [])
+
+        fetch3 = mock.Mock()
+        run(fetch3)
+        fetch3.assert_not_called()            # 重取成功后下次不再请求
 
     def test_failed_and_truncated_aggregation(self):
         def fake_fetch(session, aid, rpid):
@@ -853,6 +931,86 @@ class TestSubReplyResume(unittest.TestCase):
         fetch.assert_not_called()          # 续传不应重复请求
         self.assertEqual(failed, [])
         self.assertEqual(truncated, [111])  # 当前为 [] → 红灯
+
+
+class TestRetryFailedFloors(unittest.TestCase):
+    """失败楼层重试：替换旧数据、截断追加、拒绝/中断时保持原状。"""
+
+    def setUp(self):
+        self.roots = [{'rpid': 111, 'uname': 'A'}, {'rpid': 222, 'uname': 'B'}]
+        self.comments = [
+            {'rpid': 111, 'root': 0, 'uname': 'A'},
+            {'rpid': 9001, 'root': 111, 'message': 'old'},
+            {'rpid': 9002, 'root': 222, 'message': 'other'},
+        ]
+
+    def _call(self, failed, truncated=None, ask=None):
+        with mock.patch.object(m, 'fetch_replies_for_root') as fetch, \
+                redirect_stdout(io.StringIO()):
+            fetch.side_effect = self.fetch_side_effect
+            result = m.retry_failed_subreplies(
+                None, 1, failed, list(self.comments), list(truncated or []),
+                self.roots, ask=ask)
+        return result, fetch
+
+    def test_success_replaces_replies_and_adds_truncated(self):
+        self.fetch_side_effect = [
+            ([{'rpid': 9101, 'root': 111}, {'rpid': 9102, 'root': 111}], False, True)]
+        (all_comments, failed, truncated), fetch = self._call([111], ask=lambda p: 'y')
+        rpids = [c['rpid'] for c in all_comments]
+        self.assertNotIn(9001, rpids)                 # 旧数据被替换
+        self.assertIn(9101, rpids)
+        self.assertIn(9002, rpids)                    # 其他楼层不受影响
+        self.assertEqual(failed, [])
+        self.assertEqual(truncated, [111])            # 重试撞上限要记录
+        self.assertEqual(fetch.call_count, 1)
+
+    def test_decline_keeps_state(self):
+        self.fetch_side_effect = []
+        (all_comments, failed, truncated), fetch = self._call([111], ask=lambda p: 'n')
+        self.assertEqual(all_comments, self.comments)
+        self.assertEqual(failed, [111])
+        self.assertEqual(truncated, [])
+        fetch.assert_not_called()
+
+    def test_partial_again_stays_failed_then_decline(self):
+        self.fetch_side_effect = [([{'rpid': 9101, 'root': 111}], True, False)]
+        answers = iter(['y', 'n'])
+        (all_comments, failed, truncated), fetch = self._call(
+            [111], ask=lambda p: next(answers))
+        self.assertEqual(failed, [111])               # 再次失败仍留在待重试列表
+        self.assertEqual(fetch.call_count, 1)
+        self.assertIn(9101, [c['rpid'] for c in all_comments])
+
+    def test_eof_stops_without_crash(self):
+        self.fetch_side_effect = []
+
+        def ask(prompt):
+            raise EOFError
+        (all_comments, failed, truncated), fetch = self._call([111], ask=ask)
+        self.assertEqual(all_comments, self.comments)
+        self.assertEqual(failed, [111])
+        fetch.assert_not_called()
+
+    def test_success_writes_complete_journal(self):
+        self.fetch_side_effect = [([{'rpid': 9101, 'root': 111}], False, False)]
+        with tempfile.TemporaryDirectory() as d:
+            cp = os.path.join(d, 'checkpoint.json')
+            with mock.patch.object(m, 'fetch_replies_for_root') as fetch, \
+                    redirect_stdout(io.StringIO()):
+                fetch.side_effect = self.fetch_side_effect
+                m.retry_failed_subreplies(
+                    None, 1, [111], list(self.comments), [], self.roots,
+                    checkpoint_file=cp, ask=lambda p: 'y')
+            done, replies, truncated, partial = m._load_reply_journal(cp)
+        self.assertEqual(done, {111})
+        self.assertEqual(partial, set())
+        self.assertEqual(truncated, set())
+
+    def test_truncated_not_duplicated(self):
+        self.fetch_side_effect = [([{'rpid': 9101, 'root': 111}], False, True)]
+        (_, _, truncated), _ = self._call([111], truncated=[111], ask=lambda p: 'y')
+        self.assertEqual(truncated, [111])
 
 
 class TestFinalizeFlow(unittest.TestCase):
