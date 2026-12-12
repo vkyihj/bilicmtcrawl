@@ -1612,6 +1612,45 @@ def output_mode3(root_comment: dict, replies: list, tree_root: dict,
 
 
 # ============================================================
+# 爬取收尾：截断备注与「输出 + 清理」
+# ============================================================
+
+def record_truncation_notes(output_dir: str, truncated_rpids: list):
+    """把楼中楼截断情况写入 view.md；没有截断时不做任何事。"""
+    if not truncated_rpids:
+        return
+    append_info_md_note(
+        output_dir,
+        "⚠ 楼中楼被单层上限截断（每层最多 "
+        f"{MAX_SUB_PAGES * 20} 条），以下 rpid 的楼中楼未抓全："
+        + ", ".join(str(x) for x in truncated_rpids))
+
+
+def finalize_mode1(all_comments: list, video_info: dict, bvid: str,
+                   sort_label: str, output_dir: str, sort_tag: str,
+                   output_tag: str | None, union_info: dict | None,
+                   checkpoint_files: list):
+    """
+    模式 1 收尾：先落盘，成功后再清理检查点。
+    落盘抛异常时清理不会执行，检查点保留以便续爬。
+    """
+    output_mode1_mode2(all_comments, video_info, bvid, sort_label, output_dir,
+                       sort_tag, output_tag=output_tag, union_info=union_info)
+    for path in checkpoint_files:
+        remove_checkpoint(path)
+
+
+def finalize_mode3(root_comment: dict, replies: list, tree_root: dict,
+                   video_info: dict, bvid: str, root_rpid: int,
+                   display_mode: int, output_dir: str, truncated: bool):
+    """模式 3 收尾：先落盘，再记录截断备注。"""
+    output_mode3(root_comment, replies, tree_root, video_info, bvid,
+                 root_rpid, display_mode, output_dir)
+    if truncated:
+        record_truncation_notes(output_dir, [root_rpid])
+
+
+# ============================================================
 # 交互式输入
 # ============================================================
 
@@ -2143,20 +2182,14 @@ def main():
             all_comments = list(root_comments)
             truncated_rpids = []
 
-        if truncated_rpids:
-            append_info_md_note(
-                output_dir,
-                "⚠ 楼中楼被单层上限截断（每层最多 "
-                f"{MAX_SUB_PAGES * 20} 条），以下 rpid 的楼中楼未抓全："
-                + ", ".join(str(x) for x in truncated_rpids))
+        record_truncation_notes(output_dir, truncated_rpids)
 
-        output_mode1_mode2(all_comments, video_info, bvid, sort_label, output_dir,
-                           sort_tag, output_tag=output_sort_tag,
-                           union_info=union_info if union_enabled else None)
-        remove_checkpoint(ckpt_reply)
-        remove_checkpoint(ckpt_root)
+        _ckpts = [ckpt_reply, ckpt_root]
         if union_info.get('applied'):
-            remove_checkpoint(ckpt_hot)
+            _ckpts.append(ckpt_hot)
+        finalize_mode1(all_comments, video_info, bvid, sort_label, output_dir,
+                       sort_tag, output_sort_tag,
+                       union_info if union_enabled else None, _ckpts)
 
     elif mode == 2:
         # ═══ 模式2：仅一级评论 ═══
@@ -2223,13 +2256,8 @@ def main():
         cprint(Ansi.dim, "🌲 构建数据结构...")
         tree_root = build_reply_tree(root_comment, replies)
 
-        output_mode3(root_comment, replies, tree_root, video_info, bvid,
-                     root_rpid, display_mode, output_dir)
-        if replies_truncated:
-            append_info_md_note(
-                output_dir,
-                f"⚠ 楼中楼被单层上限截断（每层最多 {MAX_SUB_PAGES * 20} 条），"
-                f"rpid={root_rpid} 的楼中楼未抓全。")
+        finalize_mode3(root_comment, replies, tree_root, video_info, bvid,
+                       root_rpid, display_mode, output_dir, replies_truncated)
 
         # 模式3：询问是否继续爬取其他楼层
         print()
@@ -2245,12 +2273,8 @@ def main():
                         session, aid, new_rpid)
 
                     tr = build_reply_tree(rc, rp)
-                    output_mode3(rc, rp, tr, video_info, bvid, new_rpid, new_display, output_dir)
-                    if rp_truncated:
-                        append_info_md_note(
-                            output_dir,
-                            f"⚠ 楼中楼被单层上限截断（每层最多 {MAX_SUB_PAGES * 20} 条），"
-                            f"rpid={new_rpid} 的楼中楼未抓全。")
+                    finalize_mode3(rc, rp, tr, video_info, bvid, new_rpid,
+                                   new_display, output_dir, rp_truncated)
                 again = timed_input(f"\n  {Ansi.bold('继续爬取其他楼层？[y/n]')}: ").strip().lower()
         except (EOFError, KeyboardInterrupt):
             pass

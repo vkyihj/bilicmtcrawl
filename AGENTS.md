@@ -65,6 +65,7 @@ python bilicmtcrawl.py --out /tmp/bili_data  # 真实抓取（需要 Cookie，�
 | 抓取 | `_extract_top_items` / `fetch_root_comments` / `fetch_replies_for_root` / `fetch_all_replies` | 一级评论、置顶、楼中楼 |
 | 并集 | `merge_root_comments` / `fetch_roots_with_union` | 时间主池撞上限后补热度池，按 `rpid` 合并 |
 | 展示 | `build_reply_tree` / `print_tree` / `*_to_text_lines` | 树形 / 平铺 |
+| 收尾 | `record_truncation_notes` / `finalize_mode1` / `finalize_mode3` | 截断备注、输出后清理检查点 |
 | 输出 | `_output_sort_key` / `output_mode1_mode2` / `output_mode3` | 排序、JSON/TXT、统计 |
 | 交互 | `select_*` / `input_*` / `show_summary_and_confirm` | 菜单与确认 |
 | 入口 | `parse_args` / `resolve_out_root` / `main` | CLI、输出根目录、主流程 |

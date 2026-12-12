@@ -855,6 +855,70 @@ class TestSubReplyResume(unittest.TestCase):
         self.assertEqual(truncated, [111])  # 当前为 [] → 红灯
 
 
+class TestFinalizeFlow(unittest.TestCase):
+    """主流程收尾：截断备注、输出后清理检查点。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.dir = self._tmp.name
+        # 真实流程中 save_view_info_md 会先生成 view.md，备注只做追加
+        with io.open(os.path.join(self.dir, m.VIEW_MD_NAME), 'w', encoding='utf-8') as f:
+            f.write('# 测试视频\n')
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _view(self):
+        path = os.path.join(self.dir, m.VIEW_MD_NAME)
+        return io.open(path, encoding='utf-8').read()
+
+    def test_record_truncation_notes_lists_rpids(self):
+        m.record_truncation_notes(self.dir, [111, 222])
+        text = self._view()
+        self.assertIn('111', text)
+        self.assertIn('222', text)
+        self.assertIn(str(m.MAX_SUB_PAGES * 20), text)
+
+    def test_record_truncation_notes_noop_when_empty(self):
+        before = self._view()
+        m.record_truncation_notes(self.dir, [])
+        self.assertEqual(self._view(), before)
+
+    def test_finalize_mode1_outputs_then_removes_checkpoints(self):
+        events = []
+        with mock.patch.object(m, 'output_mode1_mode2',
+                               side_effect=lambda *a, **k: events.append('output')), \
+                mock.patch.object(m, 'remove_checkpoint',
+                                  side_effect=lambda p: events.append(('rm', p))):
+            m.finalize_mode1([], {'title': 'T'}, 'BV1', '按时间', self.dir,
+                             'time', None, None, ['a', 'b'])
+        self.assertEqual(events, ['output', ('rm', 'a'), ('rm', 'b')])
+
+    def test_finalize_mode1_keeps_checkpoints_when_output_fails(self):
+        with mock.patch.object(m, 'output_mode1_mode2',
+                               side_effect=OSError('disk full')), \
+                mock.patch.object(m, 'remove_checkpoint') as remove:
+            with self.assertRaises(OSError):
+                m.finalize_mode1([], {'title': 'T'}, 'BV1', '按时间', self.dir,
+                                 'time', None, None, ['a'])
+        remove.assert_not_called()
+
+    def test_finalize_mode3_writes_note_when_truncated(self):
+        with mock.patch.object(m, 'output_mode3'), \
+                redirect_stdout(io.StringIO()):
+            m.finalize_mode3({'rpid': 1}, [], {}, {'title': 'T'}, 'BV1',
+                             111, 1, self.dir, True)
+        self.assertIn('111', self._view())
+
+    def test_finalize_mode3_no_note_when_not_truncated(self):
+        before = self._view()
+        with mock.patch.object(m, 'output_mode3'), \
+                redirect_stdout(io.StringIO()):
+            m.finalize_mode3({'rpid': 1}, [], {}, {'title': 'T'}, 'BV1',
+                             111, 1, self.dir, False)
+        self.assertEqual(self._view(), before)
+
+
 class TestCliArgs(unittest.TestCase):
     """命令行参数：--sort-by 的默认值与取值。"""
 
