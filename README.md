@@ -21,11 +21,11 @@
 
 ## 版本与兼容性
 
-当前版本 **`4.2.0`**，输出 schema **`2`**：
+当前版本 **`4.2.1`**，输出 schema **`2`**：
 
 ```bash
 python bilicmtcrawl.py --version
-# bilicmtcrawl.py 4.2.0 (schema 2)
+# bilicmtcrawl.py 4.2.1 (schema 2)
 ```
 
 版本规则遵循语义化版本（SemVer）：

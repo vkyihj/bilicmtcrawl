@@ -31,7 +31,7 @@ python bilicmtcrawl.py --out /tmp/bili_data  # 真实抓取（需要 Cookie，�
 
 ## 版本规则
 
-采用语义化版本（SemVer），当前 **4.2.0**，输出 schema **2**。
+采用语义化版本（SemVer），当前 **4.2.1**，输出 schema **2**。
 
 | 位 | 何时递增 | 例子 |
 |---|---|---|
