@@ -1109,6 +1109,9 @@ def fetch_replies_for_root(session: requests.Session, aid: int,
             seen.add(rpid)
             replies.append(parse_comment(r, aid))
         page += 1
+        if last_page_n < 20:
+            # 接口每页最多 20 条：短页说明已经到底，无需再请求空页确认
+            break
         time.sleep(random.uniform(SUB_DELAY_MIN, SUB_DELAY_MAX))
 
     # 只有“翻满页数上限且末页仍是满 20 条”才无法证伪还有更多

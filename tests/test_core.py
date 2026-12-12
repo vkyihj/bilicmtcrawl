@@ -681,6 +681,34 @@ class TestSubReplyTruncation(unittest.TestCase):
         self.assertTrue(partial)
         self.assertFalse(truncated)
 
+    def test_short_page_stops_without_probing_empty_page(self):
+        """25 条回复：第 2 页 5 条即结束，不应再请求第 3 页。"""
+        pns = []
+
+        def fake_request(session, url, params, **kwargs):
+            pn = params['pn']
+            pns.append(pn)
+            n = 20 if pn == 1 else 5
+            base = (pn - 1) * 20
+            return {'code': 0, 'data': {
+                'page': {'count': 25, 'num': pn, 'size': 20},
+                'replies': [
+                    {'rpid': base + i, 'root': 1, 'parent': 1,
+                     'member': {'uname': 'u', 'mid': 9,
+                                'level_info': {'current_level': 1}},
+                     'content': {'message': 'x'}, 'like': 0, 'ctime': 1}
+                    for i in range(n)]}}
+
+        with mock.patch.object(m, 'request_wbi', side_effect=fake_request), \
+                mock.patch.object(m.time, 'sleep'), \
+                redirect_stdout(io.StringIO()):
+            replies, partial, truncated = m.fetch_replies_for_root(None, 1, 1)
+
+        self.assertEqual(len(replies), 25)
+        self.assertEqual(pns, [1, 2])          # 不再探测第 3 页
+        self.assertFalse(partial)
+        self.assertFalse(truncated)
+
     def test_empty_first_page_is_not_truncated(self):
         """首页为空：正常结束，不误报 partial/truncated。"""
         with mock.patch.object(m, 'request_wbi',
