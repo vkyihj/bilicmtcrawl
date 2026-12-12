@@ -98,6 +98,15 @@ TXT 标记：`[一级]` / `[楼中楼]` / `[置顶]`，配图链接前缀 `🖼`
 
 字段语义见 README「JSON 结构」与字段表；新增字段必须补 README 与测试。
 
+## 待办 / 已知缺口
+
+- 楼中楼截断的联网验收：需单层 >2000 条回复的楼层，样本少见，**暂缓**；
+  单测已覆盖 `truncated` 标记、journal 与 JSON `subreply_rpids`。
+- C5 partial 续传的真实网络验收（断网/限流复现）未做。
+- 模式 1 在数万评论视频上的全量验收未做（耗时不可控）。
+- C5 之前的旧 journal 将失败楼层记为完成，无迁移提示。
+- `--union` 热度池自身 partial 时终端无显式警告，仅 JSON `hot_partial` 记录。
+
 ## 测试写法
 
 - `import bilicmtcrawl as m`，用 `mock.patch.object` 替换 `request_wbi`、`time.sleep`、`_now_ts_tag`

@@ -198,6 +198,10 @@ JSON 结构（模式 1/2）：
 
 > `stats` 中 `total` 为总评论数、`root` 为一级评论数、`sub` 为楼中楼数、`users` 为按 `uid` 去重后的用户数（uid 为空时回退用户名）、`pic_comments` 为含图评论数、`pic_total` 为图片总数、`top` 为置顶评论数（属 `total`/`root` 的子集，不额外计数）。模式 3 的 JSON/TXT 头部同样含图片统计。
 
+模式 3 的 JSON 顶层为 `video` / `generator` / `schema` / `root_comment` / `stats` / `replies_flat` / `reply_tree` / `display_mode` / `truncation`；`truncation.subreply_rpids` 为该层 rpid（未截断为 `[]`）。
+
+`--union` 时模式 1/2 另有 `union`：`applied` / `pools`（每池 `sort`、`fetched`、`truncated`）/ `overlap` / `merged` / `hot_partial`。`hot_partial=true` 表示热度池自身未拉完，仅用已获取部分参与合并，终端仍按合并结果继续。
+
 ## 断点续传
 
 | 阶段 | 检查点文件 | 保存时机 |
