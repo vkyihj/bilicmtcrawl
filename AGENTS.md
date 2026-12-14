@@ -83,9 +83,11 @@ python bilicmtcrawl.py --out /tmp/bili_data  # 真实抓取（需要 Cookie，�
   JSON `sort.crawl` / `sort.output` 记录两者。
 - **输出根目录优先级**：`--out` > `BILI_OUT` > 脚本目录 `out/`；相对路径按 cwd 解析。
 - **楼中楼续传**：journal 的 `partial` 记录不视为已完成；续传会重取该层并替换旧数据，
-  重试结果也回写 journal（同一 rpid 后写覆盖先写）。
+  重试结果也回写 journal（同一 rpid 后写覆盖先写）。旧版 journal（无 `partial` 字段）
+  仍按已完成处理，但读取时提示；如需重校验须删除 `.jsonl`。
 - **并集补池**：只在 `--union`、主池为时间排序、主池 `truncated` 且非 `partial` 时触发；
-  合并按 `rpid`，重复项保留主池记录、`is_top` 取或；补池自身失败只记录 `hot_partial`，不改变主池语义。
+  合并按 `rpid`，重复项保留主池记录、`is_top` 取或；补池自身失败记录 `hot_partial` 并
+  在终端与 `view.md` 警告，不改变主池语义，且保留热度池检查点供重跑续抓。
 
 ## 数据契约
 
@@ -104,8 +106,6 @@ TXT 标记：`[一级]` / `[楼中楼]` / `[置顶]`，配图链接前缀 `🖼`
   单测已覆盖 `truncated` 标记、journal 与 JSON `subreply_rpids`。
 - C5 partial 续传的真实网络验收（断网/限流复现）未做。
 - 模式 1 在数万评论视频上的全量验收未做（耗时不可控）。
-- C5 之前的旧 journal 将失败楼层记为完成，无迁移提示。
-- `--union` 热度池自身 partial 时终端无显式警告，仅 JSON `hot_partial` 记录。
 
 ## 测试写法
 

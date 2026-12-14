@@ -386,6 +386,29 @@ class TestReplyJournal(unittest.TestCase):
         self.assertEqual(truncated, set())
         self.assertEqual(partial, set())
 
+    def test_legacy_record_warns_and_stays_done(self):
+        """旧版日志（无 partial 字段）：仍按已完成处理，但给出提示。"""
+        path = m._reply_journal_path(self.cp)
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(json.dumps({'rpid': 111, 'replies': [{'rpid': 1}]}) + '\n')
+            f.write(json.dumps({'rpid': 222, 'replies': []}) + '\n')
+        out = io.StringIO()
+        with redirect_stdout(out):
+            done, replies, _truncated, partial = m._load_reply_journal(self.cp)
+        self.assertEqual(done, {111, 222})
+        self.assertEqual(partial, set())
+        text = out.getvalue()
+        self.assertIn('旧版本', text)
+        self.assertIn('2 个楼层', text)
+        self.assertIn(path, text)
+
+    def test_new_records_do_not_warn(self):
+        m._append_reply_journal(self.cp, 111, [{'rpid': 1}])
+        out = io.StringIO()
+        with redirect_stdout(out):
+            m._load_reply_journal(self.cp)
+        self.assertEqual(out.getvalue(), '')
+
 
 class TestInfoMd(unittest.TestCase):
     """view.md 生成与备注追加。"""
@@ -694,6 +717,23 @@ class TestUnionFetch(unittest.TestCase):
         self.assertEqual(info['merged'], 7000)
         self.assertEqual(len(info['pools']), 2)
         self.assertEqual(hint, 7000)
+
+    def test_hot_partial_marks_info_and_warns(self):
+        time_roots = [{'rpid': 1, 'is_top': False}]
+        hot_roots = [{'rpid': 2, 'is_top': False}]
+        out = io.StringIO()
+        with mock.patch.object(
+                m, 'fetch_root_comments',
+                side_effect=[(time_roots, 10, False, True),
+                             (hot_roots, 10, True, False)]), \
+                redirect_stdout(out):
+            roots, _, partial, _, info = m.fetch_roots_with_union(
+                None, 1, 0, 1, 'ckpt_time.json', 'ckpt_hot.json')
+        self.assertFalse(partial)
+        self.assertTrue(info['applied'])
+        self.assertTrue(info['hot_partial'])
+        self.assertEqual(len(roots), 2)
+        self.assertIn('热度补池未拉完', out.getvalue())
 
 
 class TestSubReplyTruncation(unittest.TestCase):
@@ -1099,6 +1139,33 @@ class TestFinalizeFlow(unittest.TestCase):
     def test_record_truncation_notes_noop_when_empty(self):
         before = self._view()
         m.record_truncation_notes(self.dir, [])
+        self.assertEqual(self._view(), before)
+
+    def test_record_union_notes_warns_hot_partial(self):
+        info = {'applied': True, 'overlap': 100, 'merged': 7920,
+                'hot_partial': True,
+                'pools': [{'sort': 'time', 'fetched': 5020, 'truncated': True},
+                          {'sort': 'hot', 'fetched': 3000, 'truncated': False}]}
+        m.record_union_notes(self.dir, info)
+        text = self._view()
+        self.assertIn('并集补池', text)
+        self.assertIn('热度池未拉完', text)
+        self.assertIn('3000', text)
+
+    def test_record_union_notes_complete_has_no_warning(self):
+        info = {'applied': True, 'overlap': 100, 'merged': 7920,
+                'hot_partial': False,
+                'pools': [{'sort': 'time', 'fetched': 5020, 'truncated': True},
+                          {'sort': 'hot', 'fetched': 3000, 'truncated': True}]}
+        m.record_union_notes(self.dir, info)
+        text = self._view()
+        self.assertIn('并集补池', text)
+        self.assertNotIn('热度池未拉完', text)
+
+    def test_record_union_notes_noop_when_not_applied(self):
+        before = self._view()
+        m.record_union_notes(self.dir, {'applied': False, 'pools': [], 'merged': 0})
+        m.record_union_notes(self.dir, None)
         self.assertEqual(self._view(), before)
 
     def test_finalize_mode1_outputs_then_removes_checkpoints(self):

@@ -1068,6 +1068,10 @@ def fetch_roots_with_union(session: requests.Session, aid: int,
     cprint(Ansi.green,
            f"  ✅ 并集完成：主池 {len(roots)} + 热度池 {len(hot_roots)}"
            f"（重叠 {overlap}）→ 合计 {len(merged)} 条")
+    if hot_partial:
+        cprint(Ansi.yellow,
+               f"  ⚠ 热度补池未拉完（已获取 {len(hot_roots)} 条），"
+               "并集结果可能不完整；热度池检查点已保留")
     return merged, hint, partial, truncated, info
 
 
@@ -1184,7 +1188,8 @@ def _load_reply_journal(checkpoint_file: str) -> tuple[set, list, set, set]:
     """
     读取楼中楼增量检查点。
     返回 (已完成, 楼中楼列表, 截断楼层, 未完成楼层)。
-    同一楼层多条记录以最后一条为准；旧文件无 partial 字段按已完成处理。
+    同一楼层多条记录以最后一条为准；旧文件无 partial 字段按已完成处理，
+    并给出一次提示（旧记录无法区分成功与失败楼层）。
     """
     records = {}
     path = _reply_journal_path(checkpoint_file)
@@ -1206,6 +1211,7 @@ def _load_reply_journal(checkpoint_file: str) -> tuple[set, list, set, set]:
         except Exception as e:
             cprint(Ansi.yellow, f"  ⚠ 楼中楼检查点读取失败: {e}")
 
+    legacy = sum(1 for rec in records.values() if 'partial' not in rec)
     done, replies, truncated, partial = set(), [], set(), set()
     for rp, rec in records.items():
         if rec.get('partial'):
@@ -1215,6 +1221,11 @@ def _load_reply_journal(checkpoint_file: str) -> tuple[set, list, set, set]:
         if rec.get('truncated'):
             truncated.add(rp)
         replies.extend(rec.get('replies') or [])
+    if legacy:
+        cprint(Ansi.yellow,
+               f"  ⚠ 楼中楼检查点来自旧版本：{legacy} 个楼层缺少完整性标记，"
+               "其中的失败楼层不会被自动重取")
+        cprint(Ansi.dim, f"     如需重新校验这些楼层，删除 {path}")
     return done, replies, truncated, partial
 
 
@@ -1699,6 +1710,26 @@ def record_truncation_notes(output_dir: str, truncated_rpids: list):
         "⚠ 楼中楼被单层上限截断（每层最多 "
         f"{MAX_SUB_PAGES * 20} 条），以下 rpid 的楼中楼未抓全："
         + ", ".join(str(x) for x in truncated_rpids))
+
+
+def record_union_notes(output_dir: str, union_info: dict | None):
+    """把并集补池情况写入 view.md；未启用并集时不做任何事。"""
+    if not union_info or not union_info.get('applied'):
+        return
+    _pools = ' + '.join(
+        f"{p['sort']} {p['fetched']}" for p in union_info['pools'])
+    append_info_md_note(
+        output_dir,
+        f"ℹ 一级评论已启用并集补池：{_pools}"
+        f"（重叠 {union_info.get('overlap', 0)}）→ 合并后 "
+        f"{union_info.get('merged', 0)} 条；仍未覆盖全部一级评论。")
+    if union_info.get('hot_partial'):
+        _hot = next((p['fetched'] for p in union_info['pools']
+                     if p['sort'] == 'hot'), 0)
+        append_info_md_note(
+            output_dir,
+            f"⚠ 并集热度池未拉完（已获取 {_hot} 条），"
+            "合并结果可能缺少部分一级评论；热度池检查点已保留，重跑可继续补抓。")
 
 
 def finalize_mode1(all_comments: list, video_info: dict, bvid: str,
@@ -2199,12 +2230,7 @@ def main():
                                 f"⚠ 一级评论主池被接口翻页上限截断：单池最多返回前 "
                                 f"{API_MAX_ROOT_COMMENTS} 条（offset ≤ {API_MAX_OFFSET}），"
                                 f"主池已获取 {_primary_n} 条，更早的一级评论单靠该池无法获取。")
-        if union_info.get('applied'):
-            _pools = ' + '.join(f"{p['sort']} {p['fetched']}" for p in union_info['pools'])
-            append_info_md_note(output_dir,
-                                f"ℹ 一级评论已启用并集补池：{_pools}"
-                                f"（重叠 {union_info['overlap']}）→ 合并后 "
-                                f"{union_info['merged']} 条；仍未覆盖全部一级评论。")
+        record_union_notes(output_dir, union_info)
         if not root_comments:
             cprint(Ansi.red, "❌ 未获取到任何一级评论")
             sys.exit(1)
@@ -2234,7 +2260,7 @@ def main():
         record_truncation_notes(output_dir, truncated_rpids)
 
         _ckpts = [ckpt_reply, ckpt_root]
-        if union_info.get('applied'):
+        if union_info.get('applied') and not union_info.get('hot_partial'):
             _ckpts.append(ckpt_hot)
         finalize_mode1(all_comments, video_info, bvid, sort_label, output_dir,
                        sort_tag, output_sort_tag,
@@ -2267,12 +2293,7 @@ def main():
                                 f"⚠ 一级评论主池被接口翻页上限截断：单池最多返回前 "
                                 f"{API_MAX_ROOT_COMMENTS} 条（offset ≤ {API_MAX_OFFSET}），"
                                 f"主池已获取 {_primary_n} 条，更早的一级评论单靠该池无法获取。")
-        if union_info.get('applied'):
-            _pools = ' + '.join(f"{p['sort']} {p['fetched']}" for p in union_info['pools'])
-            append_info_md_note(output_dir,
-                                f"ℹ 一级评论已启用并集补池：{_pools}"
-                                f"（重叠 {union_info['overlap']}）→ 合并后 "
-                                f"{union_info['merged']} 条；仍未覆盖全部一级评论。")
+        record_union_notes(output_dir, union_info)
         if not root_comments:
             cprint(Ansi.red, "❌ 未获取到任何一级评论")
             sys.exit(1)
@@ -2286,7 +2307,7 @@ def main():
                            union_info=union_info if union_enabled else None,
                            truncation={'root': root_truncated, 'subreply_rpids': []})
         remove_checkpoint(ckpt_root)
-        if union_info.get('applied'):
+        if union_info.get('applied') and not union_info.get('hot_partial'):
             remove_checkpoint(ckpt_hot)
 
     elif mode == 3:
