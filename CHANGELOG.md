@@ -7,7 +7,7 @@
 - `schema` 独立于工具版本，表示 JSON 输出结构版本，字段增删时递增
 - 3.3.x 为历史编号（3.3.16 缺号，不再追溯）；发布点以 git tag 为准，不再写入 commit message
 
-## [Unreleased]
+## [4.2.2] - 2026-12-14
 
 ### Fixed
 - `--union` 热度池未拉完（`hot_partial`）时：终端警告、`view.md` 记录备注，

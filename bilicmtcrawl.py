@@ -27,7 +27,7 @@ from datetime import datetime
 from collections import Counter
 
 # ── 版本：单一真源（--version、JSON generator、git tag 均以此为准）──
-__version__ = '4.2.1'
+__version__ = '4.2.2'
 SCHEMA_VERSION = 2     # JSON 输出结构版本，字段增删时递增
 
 # --- tqdm 可选依赖（未安装时自动降级为无进度条）---
